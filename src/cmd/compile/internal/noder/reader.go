@@ -1188,7 +1188,7 @@ func (r *reader) selector() *types.Sym {
 	pkg := r.pkg()
 	name := r.String()
 	if types.IsExported(name) {
-		pkg = types.LocalPkg
+		pkg = types.SelectorPkg
 	}
 	return pkg.Lookup(name)
 }

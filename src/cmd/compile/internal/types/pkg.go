@@ -109,7 +109,7 @@ func (pkg *Pkg) LookupNum(prefix string, n int) *Sym {
 // Selector looks up a selector identifier.
 func (pkg *Pkg) Selector(name string) *Sym {
 	if IsExported(name) {
-		pkg = LocalPkg
+		pkg = SelectorPkg
 	}
 	return pkg.Lookup(name)
 }

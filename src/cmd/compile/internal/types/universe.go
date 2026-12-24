@@ -143,7 +143,7 @@ func makeErrorInterface() *Type {
 	sig := NewSignature(FakeRecv(), nil, []*Field{
 		NewField(src.NoXPos, nil, Types[TSTRING]),
 	})
-	method := NewField(src.NoXPos, LocalPkg.Lookup("Error"), sig)
+	method := NewField(src.NoXPos, SelectorPkg.Lookup("Error"), sig)
 	return NewInterface([]*Field{method})
 }
 
