@@ -36,6 +36,8 @@ import (
 // elements from imported packages into a single, self-contained
 // export data file.
 type linker struct {
+	typesOnly bool // omit what only the compiler's backend needs
+
 	pw pkgbits.PkgEncoder
 
 	pkgs   map[string]index
@@ -176,7 +178,11 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 	obj, _ := sym.Def.(*ir.Name)
 	local := sym.Pkg == types.LocalPkg
 
-	if local && obj != nil {
+	if l.typesOnly {
+		// Type checking doesn't read the extension data, which refers
+		// to the function bodies.
+		wext.Flush()
+	} else if local && obj != nil {
 		wext.Sync(pkgbits.SyncObject1)
 		switch tag {
 		case pkgbits.ObjFunc:

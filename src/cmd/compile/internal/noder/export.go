@@ -22,7 +22,7 @@ func WriteExports(out *bio.Writer) {
 	} else {
 		data.WriteByte('u')
 	}
-	writeUnifiedExport(&data)
+	writeUnifiedExport(&data, base.Flag.IPOWrite != "")
 
 	// The linker also looks for the $$ marker - use char after $$ to distinguish format.
 	out.WriteString("\n$$B\n") // indicate binary export format

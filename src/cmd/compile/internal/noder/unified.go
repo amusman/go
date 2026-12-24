@@ -210,9 +210,20 @@ func unified(m posMap, noders []*noder) {
 
 	data := writePkgStub(m, noders)
 
+	if base.Flag.IPOWrite != "" {
+		base.ExitIfErrors()
+		writeStub(base.Flag.IPOWrite, data)
+		return
+	}
+
+	loadLocalStub(newPkgReader(pkgbits.NewPkgDecoder(types.LocalPkg.Path, data)))
+}
+
+// loadLocalStub reads the local package from its stub.
+func loadLocalStub(pr *pkgReader) {
 	target := typecheck.Target
 
-	localPkgReader = newPkgReader(pkgbits.NewPkgDecoder(types.LocalPkg.Path, data))
+	localPkgReader = pr
 	readPackage(localPkgReader, types.LocalPkg, true)
 
 	r := localPkgReader.newReader(pkgbits.SectionMeta, pkgbits.PrivateRootIdx, pkgbits.SyncPrivate)
@@ -600,6 +611,10 @@ func writePkgStub(m posMap, noders []*noder) string {
 	var sb strings.Builder
 	pw.DumpTo(&sb)
 
+	if base.Flag.IPOWrite != "" && base.Flag.AsmHdr != "" {
+		writeAsmHdr(base.Flag.AsmHdr, pkg)
+	}
+
 	// At this point, we're done with types2. Make sure the package is
 	// garbage collected.
 	freePackage(pkg)
@@ -716,8 +731,13 @@ func readPackage(pr *pkgReader, importpkg *types.Pkg, localStub bool) {
 
 // writeUnifiedExport writes to `out` the finalized, self-contained
 // Unified IR export data file for the current compilation unit.
-func writeUnifiedExport(out io.Writer) {
+//
+// If typesOnly is set, the data is only good for type checking. The local
+// package has not been compiled then.
+func writeUnifiedExport(out io.Writer, typesOnly bool) {
 	l := linker{
+		typesOnly: typesOnly,
+
 		pw: pkgbits.NewPkgEncoder(uirVersion, base.Debug.SyncFrames),
 
 		pkgs:   make(map[string]index),
@@ -903,7 +923,7 @@ func writeUnifiedExport(out io.Writer) {
 
 		w := privateRootWriter
 
-		w.Bool(typecheck.Lookup(".inittask").Def != nil)
+		w.Bool(!typesOnly && typecheck.Lookup(".inittask").Def != nil)
 
 		w.Len(len(bodies))
 		for _, body := range bodies {
