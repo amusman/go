@@ -67,6 +67,12 @@ type Func struct {
 	// temporary registers allocated to rare instructions
 	TempRegs map[ID]*ssabase.Register
 
+	// SpillSlotChains lists stack variables that should be next to each other
+	// in the frame, in this order or its reverse, so that spills and restores
+	// can use paired instructions. The most important chains come first.
+	// Set by the "spill pair" pass, used when laying out the frame.
+	SpillSlotChains [][]*ir.Name
+
 	// map from LocalSlot to set of Values that we want to store in that slot.
 	NamedValues map[LocalSlot][]*Value
 	// Names is a copy of NamedValues.Keys. We keep a separate list

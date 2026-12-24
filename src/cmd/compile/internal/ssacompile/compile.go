@@ -479,7 +479,8 @@ var passes = [...]ssa.Pass{
 	{Name: "flagalloc", Fn: flagalloc, Required: true}, // allocate flags register
 	{Name: "regalloc", Fn: regalloc, Required: true},   // allocate int & float registers + stack slots
 	{Name: "loop rotate", Fn: loopRotate},
-	{Name: "trim", Fn: trim}, // remove empty blocks
+	{Name: "trim", Fn: trim},            // remove empty blocks
+	{Name: "spill pair", Fn: spillPair}, // move spills and restores together, for paired instructions
 	// wasm structure must be last: it sets the final block order.
 	{Name: "wasm structure", Fn: wasmStructure},
 }
@@ -559,6 +560,10 @@ var passOrder = [...]constraint{
 	{"regalloc", "loop rotate"},
 	// trim needs regalloc to be done first.
 	{"regalloc", "trim"},
+	// spill pair moves the spills and restores that regalloc made.
+	{"regalloc", "spill pair"},
+	// trim can invalidate the CFG; spill pair wants a current loop nest.
+	{"trim", "spill pair"},
 	// memcombine works better if fuse happens first, to help merge stores.
 	{"late fuse", "memcombine"},
 	// memcombine is a arch-independent pass.

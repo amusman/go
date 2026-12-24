@@ -5,6 +5,7 @@
 package ssagen
 
 import (
+	"cmp"
 	"fmt"
 	"internal/buildcfg"
 	"os"
@@ -122,6 +123,75 @@ func needAlloc(n *ir.Name) bool {
 	}
 }
 
+// groupSpillSlots returns dcl, which is sorted by cmpstackvarlt, reordered so
+// that the variables of each chain are next to each other.
+//
+// Paired instructions have a small range (up to 504(RSP) for LDP on arm64), so
+// chains are placed close to the stack pointer, i.e. late, among the
+// variables with pointers and among those without. Earlier chains
+// are more important, so they come last. Chains with both kinds go in between,
+// which adds the fewest non-pointer words to the part of the frame that has a
+// GC bitmap.
+func groupSpillSlots(dcl []*ir.Name, chains [][]*ir.Name) []*ir.Name {
+	inChain := make(map[*ir.Name]bool)
+	var ptr, mixed, nonptr [][]*ir.Name
+	for _, c := range chains {
+		ptrs := 0
+		for _, n := range c {
+			inChain[n] = true
+			if n.Type().HasPointers() {
+				ptrs++
+			}
+			if !needAlloc(n) || !n.Used() {
+				base.FatalfAt(n.Pos(), "bad variable in spill slot chain: %v", n)
+			}
+		}
+		switch ptrs {
+		case len(c):
+			ptr = append(ptr, c)
+		case 0:
+			nonptr = append(nonptr, c)
+		default:
+			if !c[0].Type().HasPointers() {
+				slices.Reverse(c)
+			}
+			mixed = append(mixed, c)
+		}
+	}
+	slices.SortStableFunc(nonptr, func(a, b []*ir.Name) int {
+		return cmp.Compare(a[0].Type().Alignment(), b[0].Type().Alignment())
+	})
+
+	out := make([]*ir.Name, 0, len(dcl))
+	flush := func(chains *[][]*ir.Name) {
+		for _, c := range slices.Backward(*chains) {
+			out = append(out, c...)
+		}
+		*chains = nil
+	}
+	for _, n := range dcl {
+		if needAlloc(n) {
+			if !n.Used() || !n.Type().HasPointers() {
+				flush(&ptr)
+				flush(&mixed)
+			}
+			if !n.Used() {
+				flush(&nonptr)
+			}
+		}
+		if !inChain[n] {
+			out = append(out, n)
+		}
+	}
+	flush(&ptr)
+	flush(&mixed)
+	flush(&nonptr)
+	if len(out) != len(dcl) {
+		base.Fatalf("groupSpillSlots: have %d variables, want %d", len(out), len(dcl))
+	}
+	return out
+}
+
 func (s *ssafn) AllocFrame(f *ssa.Func) {
 	s.stksize = 0
 	s.stkptrsize = 0
@@ -207,6 +277,10 @@ func (s *ssafn) AllocFrame(f *ssa.Func) {
 			}
 		}
 		fn.Dcl = newdcl
+	}
+
+	if len(f.SpillSlotChains) != 0 {
+		fn.Dcl = groupSpillSlots(fn.Dcl, f.SpillSlotChains)
 	}
 
 	if base.Debug.MergeLocalsTrace > 1 && mls != nil {
