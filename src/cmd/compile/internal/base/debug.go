@@ -48,6 +48,12 @@ type DebugFlags struct {
 	GCCheck               int    `help:"check heap/gc use by compiler" concurrent:"ok"`
 	GCProg                int    `help:"print dump of GC programs"`
 	GCStart               int    `help:"specify \"starting\" compiler's heap size in MiB" concurrent:"ok"`
+	IPOFew                int    `help:"inline functions with few call sites in a merged compile if that duplicates at most this cost" concurrent:"ok"`
+	IPOGeneric            int    `help:"include generic functions in iposingle and ipofew" concurrent:"ok"`
+	IPOLoops              int    `help:"include functions with loops in iposingle and ipofew (0 none, 1 all, 2 only in iposingle)" concurrent:"ok"`
+	IPOMaxCost            int    `help:"max cost of a function that iposingle and ipofew inline" concurrent:"ok"`
+	IPOMaxGrowth          int    `help:"max total cost of functions that iposingle and ipofew inline into one function" concurrent:"ok"`
+	IPOSingle             int    `help:"inline functions with a single call site in a merged compile" concurrent:"ok"`
 	GenericsDedup         int    `help:"skip compiling unused duplicate generic instantiations" concurrent:"ok"`
 	Gossahash             string `help:"hash value for use in debugging the compiler"`
 	Html                  string `help:"dump named function to ssa.html" concurrent:"ok"`

@@ -208,11 +208,11 @@ func unified(m posMap, noders []*noder) {
 	pgoir.LookupFunc = LookupFunc
 	pgoir.PostLookupCleanup = PostLookupCleanup
 
-	data := writePkgStub(m, noders)
+	data, calls := writePkgStub(m, noders)
 
 	if base.Flag.IPOWrite != "" {
 		base.ExitIfErrors()
-		writeStub(base.Flag.IPOWrite, data)
+		writeStub(base.Flag.IPOWrite, data, calls)
 		return
 	}
 
@@ -575,7 +575,7 @@ func DropUnusedImportedInsts(target *ir.Package) {
 // writePkgStub type checks the given parsed source files,
 // writes an export data package stub representing them,
 // and returns the result.
-func writePkgStub(m posMap, noders []*noder) string {
+func writePkgStub(m posMap, noders []*noder) (string, []CallSummary) {
 	pkg, info, otherInfo, midwayOriginals, midwayDispatchers := checkFiles(m, noders)
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
@@ -622,11 +622,16 @@ func writePkgStub(m posMap, noders []*noder) string {
 		writeAsmHdr(base.Flag.AsmHdr, pkg)
 	}
 
+	var calls []CallSummary
+	if base.Flag.IPOWrite != "" {
+		calls = summarizeCalls(noders, info)
+	}
+
 	// At this point, we're done with types2. Make sure the package is
 	// garbage collected.
 	freePackage(pkg)
 
-	return sb.String()
+	return sb.String(), calls
 }
 
 // freePackage ensures the given package is garbage collected.

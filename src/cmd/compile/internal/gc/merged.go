@@ -11,6 +11,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/dwarfgen"
+	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/noder"
 	"cmd/compile/internal/reflectdata"
@@ -50,6 +51,12 @@ func compileMerged() {
 		}
 		jobs = append(jobs, job{noder.ReadStub(stub), out})
 	}
+
+	stubs := make([]*noder.Stub, len(jobs))
+	for i, j := range jobs {
+		stubs[i] = j.stub
+	}
+	noder.Prepare(stubs)
 
 	flag, debug, optimize := base.Flag, base.Debug, base.Ctxt.Flag_optimize
 	for _, j := range jobs {
@@ -142,6 +149,7 @@ func resetForPackage(path string) {
 
 	recordFlags()
 
+	inline.ResetForPackage()
 	ir.ResetForPackage()
 	reflectdata.ResetForPackage()
 	ssagen.ResetForPackage()

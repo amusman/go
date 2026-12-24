@@ -1,0 +1,161 @@
+# With go build -ipo, a function with a single call site in the program is
+# inlined although it is too big for the ordinary budget.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+go build -ipo -o prog$GOEXE m
+exec ./prog$GOEXE
+stdout '^done [1-9]'
+go tool nm prog$GOEXE
+
+# A single call site, in another package.
+! stdout ' m/lib\.Once$'
+# The callee of a function with a single call site.
+! stdout ' m/lib\.once2$'
+# A function with a loop gets only the ordinary budget.
+stdout ' m/lib\.withLoop$'
+stdout ' m/lib\.withLoopTwice$'
+# The other call is in a function that nothing calls.
+! stdout ' m/lib\.\(\*T\)\.Method$'
+
+stdout ' m/lib\.Twice$'
+# The call is in a function that is inlined twice.
+stdout ' m/lib\.inTwoCopies$'
+# The call is in a generic function.
+stdout ' m/lib\.inGeneric$'
+# The other call is in a method that is called through an interface.
+stdout ' m/lib\.inString$'
+
+go build -ipo -gcflags=all=-d=iposingle=0 -o prog$GOEXE m
+go tool nm prog$GOEXE
+stdout ' m/lib\.Once$'
+
+go build -ipo -gcflags=all=-d=ipoloops=1 -o prog$GOEXE m
+go tool nm prog$GOEXE
+! stdout ' m/lib\.withLoop$'
+! stdout ' m/lib\.withLoopTwice$'
+
+go build -ipo -gcflags=all=-d=ipoloops=2 -o prog$GOEXE m
+go tool nm prog$GOEXE
+! stdout ' m/lib\.withLoop$'
+stdout ' m/lib\.withLoopTwice$'
+
+-- go.mod --
+module m
+
+go 1.26
+-- m.go --
+package main
+
+import (
+	"fmt"
+	"m/lib"
+)
+
+type S struct{}
+
+func (S) String() string { return lib.InString(2) }
+
+func main() {
+	n := lib.Once(1) + lib.Twice(1) + lib.Twice(2)
+	n += lib.Copied(1) + lib.Copied(2)
+	n += lib.Generic(1) + lib.Generic("x")
+	n += new(lib.T).Method(3) + len(lib.InString(1))
+	fmt.Println("done", n, S{})
+}
+-- lib/lib.go --
+package lib
+
+import "os"
+
+var sink [10]int
+
+func work(n int) int {
+	for i := range sink {
+		sink[i] += n
+	}
+	return sink[n]
+}
+
+func Once(n int) int {
+	n += work(n)
+	n += once2(n%10)
+	n += withLoop(n%10)
+	n += withLoopTwice(n%10) + withLoopTwice(n%9)
+	os.Getpid()
+	return n
+}
+
+func withLoop(n int) int {
+	for i := range sink {
+		n += sink[i]*n + sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n
+		n += sink[n%6]*n + sink[n%5]*n + sink[n%4]*n + sink[n%3]*n + sink[n%2]*n
+		n &= 15
+	}
+	os.Getpid()
+	return n
+}
+
+func withLoopTwice(n int) int {
+	for i := range sink {
+		n += sink[i]*n + sink[n%10]*n + sink[n%9]*n + sink[n%8]*n
+		n &= 15
+	}
+	os.Getpid()
+	return n
+}
+
+func once2(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n
+}
+
+func Twice(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n
+}
+
+func Copied(n int) int { return inTwoCopies(n) }
+
+func inTwoCopies(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n
+}
+
+func Generic[P any](x P) int { return inGeneric(3) }
+
+func inGeneric(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n
+}
+
+type T struct{ n int }
+
+func (t *T) Method(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n + t.n
+}
+
+func Unused(t *T) int { return t.Method(1) }
+
+func InString(n int) string { return string(rune('a' + inString(n)%20)) }
+
+func inString(n int) int {
+	n = sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + sink[n/4]*n
+	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
+	os.Getpid()
+	return n&15
+}
