@@ -12,6 +12,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/rttype"
 	"cmd/compile/internal/ssagen"
+	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
@@ -54,6 +55,7 @@ func (w *walkState) autoLabel(prefix string) *types.Sym {
 
 func Walk(fn *ir.Func) {
 	walkstate := &walkState{curfunc: fn}
+	staticinit.CurFunc = fn
 
 	// Build pre-walk analysis caches with a single AST traversal.
 	walkstate.analyzePreWalk(fn)

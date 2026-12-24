@@ -9,6 +9,7 @@ import (
 	"go/constant"
 	"go/token"
 	"os"
+	"strconv"
 	"strings"
 
 	"cmd/compile/internal/base"
@@ -778,11 +779,36 @@ func (s *Schedule) staticAssignInlinedCall(curfunc *ir.Func, l *ir.Name, loff in
 
 var statuniqgen int // name generator for static temps
 
+// CurFunc is the function being walked, or nil for the package's
+// initialization.
+var CurFunc *ir.Func
+
+// NameSuffix returns the part of a compiler-generated symbol name that
+// makes it unique in the package. The counter *gen belongs to the kind of
+// symbol.
+func NameSuffix(gen *int) string {
+	n := *gen
+	*gen++
+	if base.Flag.FileTable == "" {
+		return strconv.Itoa(n)
+	}
+	// A merged compile doesn't have all the functions here that a separate
+	// compile has. Comparing them needs names that don't depend on that.
+	fn := "init"
+	if CurFunc != nil {
+		fn = ir.LinkFuncName(CurFunc)
+	}
+	funcGen[fn]++
+	return fmt.Sprintf("%s.%d", fn, funcGen[fn])
+}
+
+// funcGen counts the generated names by function.
+var funcGen = make(map[string]int)
+
 // StaticName returns a name backed by a (writable) static data symbol.
 func StaticName(t *types.Type) *ir.Name {
 	// Don't use LookupNum; it interns the resulting string, but these are all unique.
-	sym := typecheck.Lookup(fmt.Sprintf("%s%d", obj.StaticNamePrefix, statuniqgen))
-	statuniqgen++
+	sym := typecheck.Lookup(obj.StaticNamePrefix + NameSuffix(&statuniqgen))
 
 	n := ir.NewNameAt(base.Pos, sym, t)
 	sym.Def = n
@@ -1241,6 +1267,8 @@ func ResetForPackage() {
 	varToMapInit = nil
 	MapInitToVar = nil
 	statuniqgen = 0
+	CurFunc = nil
+	clear(funcGen)
 	mapinitgen = 0
 	varInitGen = 0
 }

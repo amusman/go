@@ -103,7 +103,7 @@ func lookupFunction(pkg *types.Pkg, symName string) (*ir.Func, error) {
 	// present in objReader, only as OCLOSURE nodes in the enclosing
 	// function.
 	pri, ok := objReader[sym]
-	if !ok {
+	if !ok || !visible(sym) {
 		return nil, fmt.Errorf("func sym %v missing objReader", sym)
 	}
 
@@ -132,7 +132,7 @@ func lookupMethod(pkg *types.Pkg, symName string) (*ir.Func, error) {
 	}
 
 	pri, ok := objReader[typ]
-	if !ok {
+	if !ok || !visible(typ) {
 		return nil, fmt.Errorf("type sym %v missing objReader", typ)
 	}
 
@@ -340,6 +340,13 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 		inline.CanInlineFuncs(inlDecls, profile)
 		base.Flag.LowerM = oldLowerM
 
+		if base.Flag.FileTable != "" {
+			// Compile them again, to get what escape analysis finds about
+			// them. A merged compile has that for those that a package
+			// before this one compiled, and doesn't read them again.
+			target.Funcs = append(target.Funcs, inlDecls...)
+			return
+		}
 		for _, fn := range inlDecls {
 			if allowGenericsDedup() {
 				inlinedInstBodies[fn] = fn.Body

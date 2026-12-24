@@ -36,6 +36,9 @@ type StubHeader struct {
 	Imports     []string
 	LinkImports []string
 
+	// Files lists the names of the source files.
+	Files []string
+
 	// Compiler flags that differ between packages.
 	Std              bool
 	CompilingRuntime bool
@@ -51,6 +54,10 @@ type StubHeader struct {
 type Stub struct {
 	StubHeader
 	pr *pkgReader
+
+	// decls and bodies have the objects and the functions whose bodies
+	// the package's export data would hold.
+	decls, bodies map[*types.Sym]bool
 }
 
 // writeStub writes the local package's stub for use by a merged compile.
@@ -79,6 +86,17 @@ func writeStub(file, data string) {
 	}
 	for _, imp := range base.Ctxt.Imports {
 		h.LinkImports = append(h.LinkImports, imp.Pkg)
+	}
+
+	pr := newPkgReader(pkgbits.NewPkgDecoder(h.PkgPath, data))
+	localPkgReader = pr
+	readPackage(pr, types.LocalPkg, true)
+	seen := make(map[string]bool)
+	for i := range pr.posBases {
+		if name := pr.posBaseIdx(index(i)).AbsFilename(); !seen[name] {
+			seen[name] = true
+			h.Files = append(h.Files, name)
+		}
 	}
 
 	var buf bytes.Buffer

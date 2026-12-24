@@ -176,6 +176,9 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 	// Generic types and functions won't have definitions, and imported
 	// objects may not either.
 	obj, _ := sym.Def.(*ir.Name)
+	if obj == nil && base.Flag.FileTable != "" {
+		obj = readForExport(pr, idx)
+	}
 	local := sym.Pkg == types.LocalPkg
 
 	if l.typesOnly {
@@ -239,6 +242,12 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	// TODO(mdempsky): Reimplement the reachable method crawling logic
 	// from typecheck/crawler.go.
 	exportBody := local || fn.Inl.HaveDcl
+	if base.Flag.FileTable != "" {
+		// Export all bodies there are. Which ones this package inlined
+		// depends on what else a merged compile has compiled. See also
+		// readForExport.
+		_, exportBody = bodyReaderFor(fn)
+	}
 	if !exportBody {
 		return
 	}

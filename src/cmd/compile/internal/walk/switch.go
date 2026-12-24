@@ -6,7 +6,6 @@ package walk
 
 import (
 	"cmp"
-	"fmt"
 	"go/constant"
 	"go/token"
 	"math"
@@ -22,6 +21,7 @@ import (
 	"cmd/compile/internal/rttype"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticdata"
+	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
@@ -867,8 +867,7 @@ func (w *walkState) walkSwitchType(sw *ir.SwitchStmt) {
 		if len(interfaceCases) > 0 {
 
 			// Build an internal/abi.InterfaceSwitch descriptor to pass to the runtime.
-			lsym := types.LocalPkg.Lookup(fmt.Sprintf(".interfaceSwitch.%d", interfaceSwitchGen)).LinksymABI(obj.ABI0)
-			interfaceSwitchGen++
+			lsym := types.LocalPkg.Lookup(".interfaceSwitch." + staticinit.NameSuffix(&interfaceSwitchGen)).LinksymABI(obj.ABI0)
 			c := rttype.NewCursor(lsym, 0, rttype.InterfaceSwitch)
 			c.Field("Cache").WritePtr(typecheck.LookupRuntimeVar("emptyInterfaceSwitchCache"))
 			c.Field("NCases").WriteInt(int64(len(interfaceCases)))
