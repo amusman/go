@@ -15,7 +15,15 @@ import (
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/typecheck"
 	"fmt"
+	"slices"
 )
+
+// maxClosureCopies limits how deep DevirtualizeAndInlinePackage follows
+// closures that inlining copied into closures that inlining copied. The
+// inliner can't detect a recursion through them, because the positions in
+// a closure body don't record the inlining that copied the closure.
+// In std and cmd, deeper copies are almost always such a recursion.
+const maxClosureCopies = 2
 
 // DevirtualizeAndInlinePackage interleaves devirtualization and inlining on
 // all functions within pkg.
@@ -53,24 +61,26 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 
 	var state devirtualize.State
 
-	// Pre-process all the functions, adding parentheses around call sites and starting their "inl state".
-	for _, fn := range typecheck.Target.Funcs {
-		bigCaller := base.Flag.LowerL != 0 && inline.IsBigFunc(fn)
-		if bigCaller && base.Flag.LowerM > 1 {
-			fmt.Printf("%v: function %v considered 'big'; reducing max cost of inlinees\n", ir.Line(fn), fn)
-		}
+	// Pre-process functions, adding parentheses around call sites and starting their "inl state".
+	prepare := func(list []*ir.Func) {
+		for _, fn := range list {
+			bigCaller := base.Flag.LowerL != 0 && inline.IsBigFunc(fn)
+			if bigCaller && base.Flag.LowerM > 1 {
+				fmt.Printf("%v: function %v considered 'big'; reducing max cost of inlinees\n", ir.Line(fn), fn)
+			}
 
-		s := &inlClosureState{bigCaller: bigCaller, profile: profile, fn: fn, callSites: make(map[*ir.ParenExpr]bool), useCounts: calleeUseCounts}
-		s.parenthesize()
-		inlState[fn] = s
+			s := &inlClosureState{bigCaller: bigCaller, profile: profile, fn: fn, callSites: make(map[*ir.ParenExpr]bool), useCounts: calleeUseCounts}
+			s.parenthesize()
+			inlState[fn] = s
 
-		// Do a first pass at counting call sites.
-		for i := range s.parens {
-			s.resolve(&state, i)
+			// Do a first pass at counting call sites.
+			for i := range s.parens {
+				s.resolve(&state, i)
+			}
 		}
 	}
 
-	ir.VisitFuncsBottomUp(typecheck.Target.Funcs, func(list []*ir.Func, recursive bool) {
+	inlineCalls := func(list []*ir.Func, recursive bool) {
 
 		anyInlineHeuristics := false
 
@@ -132,7 +142,28 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 
 			}
 		}
-	})
+	}
+
+	visited := len(typecheck.Target.Funcs)
+	prepare(typecheck.Target.Funcs)
+	ir.VisitFuncsBottomUp(typecheck.Target.Funcs, inlineCalls)
+
+	// Inlining a function copies the closures in it. The copies are new
+	// functions, made from the original bodies, so their calls have to be
+	// inlined too. This can copy more closures.
+	for range maxClosureCopies {
+		copies := typecheck.Target.Funcs[visited:]
+		if len(copies) == 0 {
+			break
+		}
+		visited = len(typecheck.Target.Funcs)
+		copies = usedClosures(copies)
+		prepare(copies)
+		for i := range copies {
+			// One at a time, as inlheur.ScoreCalls requires.
+			inlineCalls(copies[i:i+1], false)
+		}
+	}
 
 	if base.Flag.LowerL != 0 {
 		if base.Debug.DumpInlFuncProps != "" {
@@ -149,6 +180,30 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 		inlState[fn].unparenthesize()
 	}
 
+}
+
+// usedClosures returns the closures in list that the function they were
+// created in still uses. A closure that is only called, and inlined there,
+// is not used anymore.
+func usedClosures(list []*ir.Func) []*ir.Func {
+	inList := make(map[*ir.Func]bool, len(list))
+	for _, fn := range list {
+		inList[fn] = true
+	}
+	used := make(map[*ir.Func]bool, len(list))
+	visited := make(map[*ir.Func]bool)
+	for _, fn := range list {
+		// Closures nested in one of list are found from its parent.
+		if p := fn.ClosureParent; p != nil && !inList[p] && !visited[p] {
+			visited[p] = true
+			ir.VisitFuncAndClosures(p, func(n ir.Node) {
+				if n, ok := n.(*ir.ClosureExpr); ok {
+					used[n.Func] = true
+				}
+			})
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(fn *ir.Func) bool { return !used[fn] })
 }
 
 // DevirtualizeAndInlineFunc interleaves devirtualization and inlining

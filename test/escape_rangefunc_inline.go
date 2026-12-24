@@ -50,7 +50,7 @@ func ReturnError(p *int, e *errT) (*int, error) { // ERROR "can inline ReturnErr
 // The results are moved to the heap on every call, even if the loop does not run.
 func Find(s func(func(int) bool), a, b int) (int, int, bool) { // ERROR "can inline Find" "leaking param: s" "moved to heap: #rv1" "moved to heap: #rv2" "moved to heap: #rv3"
 	for x := range s { // ERROR "can inline Find-range1" "moved to heap: #state1" "func literal escapes to heap"
-		for y := range s { // ERROR "can inline Find-range1-range1" "moved to heap: #state2" "func literal escapes to heap"
+		for y := range s { // ERROR "can inline Find-range1-range1" "moved to heap: #state2" "func literal escapes to heap" "inlining call to seq" "inlining call to Find-range1-range1"
 			if x == a && y == b {
 				return x, y, true
 			}
