@@ -34,6 +34,8 @@ var gotestjsonbuildtext = godebug.New("gotestjsonbuildtext")
 func init() {
 	work.AddBuildFlags(CmdTest, work.OmitVFlag|work.OmitJSONFlag)
 
+	work.AddIPOFlag(CmdTest)
+
 	cf := CmdTest.Flag
 	cf.BoolVar(&testC, "c", false, "compile the test binary to pkg.test but do not run it")
 	cf.StringVar(&testO, "o", "", "save a copy of the test binary to the named `file`")
