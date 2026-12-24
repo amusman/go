@@ -376,6 +376,27 @@ func InlineImpossible(fn *ir.Func) string {
 		return reason
 	}
 
+	// Some functions of package reflect only work when called. They are
+	// too big for the ordinary budget, but not for the larger ones.
+	if fn.Sym().Pkg.Path == "reflect" {
+		switch fn.Sym().Name {
+		case "MakeFunc", "makeMethodValue":
+			// Their result has a pointer to an object that makeFuncStub or
+			// methodValueCall keeps in its frame. The runtime does not
+			// update that frame when it moves the stack, so the object
+			// must not be on the stack of an inlining caller.
+			reason = "it allocates an object that must be in the heap"
+			return reason
+		case "Value.Method", "Value.MethodByName",
+			"(*rtype).Method", "(*rtype).MethodByName",
+			"(*interfaceType).Method", "(*interfaceType).MethodByName":
+			// The linker keeps the methods that they can find because of
+			// the calls to them (see usemethod in package walk).
+			reason = "its calls tell the linker which methods to keep"
+			return reason
+		}
+	}
+
 	// If marked "go:cgo_unsafe_args", don't inline, since the function
 	// makes assumptions about its argument frame layout.
 	if fn.Pragma&ir.CgoUnsafeArgs != 0 {
