@@ -43,6 +43,10 @@ const (
 )
 
 func dumpexport() {
+	if base.Flag.IPOMerge != "" {
+		mergedSymIdx.Add(base.Ctxt)
+		return
+	}
 	if base.Flag.LinkObj == "" {
 		return
 	}

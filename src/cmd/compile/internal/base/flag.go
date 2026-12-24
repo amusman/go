@@ -129,6 +129,7 @@ type CmdFlags struct {
 	TrimPath           string       "help:\"remove `prefix` from recorded source file paths\""
 	WB                 bool         "help:\"enable write barrier\"" // TODO: remove
 	IPOWrite           string       "help:\"write the package's unified IR stub to `file` instead of compiling the package\""
+	IPOMerge           string       "help:\"compile the packages whose stubs and object files are listed in `file`\""
 	PgoProfile         string       "help:\"read profile or pre-process profile from `file`\""
 	ErrorURL           bool         "help:\"print explanatory URL with error message if applicable\""
 
@@ -314,7 +315,7 @@ func ParseFlags() {
 	Ctxt.Flag_maymorestack = Debug.MayMoreStack
 	Ctxt.Flag_noRefName = Debug.NoRefName != 0
 
-	if flag.NArg() < 1 {
+	if flag.NArg() < 1 && Flag.IPOMerge == "" {
 		usage()
 	}
 

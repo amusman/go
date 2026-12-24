@@ -63,8 +63,12 @@ func (s *SymABIs) ReadSymABIs(file string) {
 	if err != nil {
 		log.Fatalf("-symabis: %v", err)
 	}
+	s.ParseSymABIs(file, string(data))
+}
 
-	for lineNum, line := range strings.Split(string(data), "\n") {
+// ParseSymABIs is like ReadSymABIs, with the content of the file in data.
+func (s *SymABIs) ParseSymABIs(file, data string) {
+	for lineNum, line := range strings.Split(data, "\n") {
 		lineNum++ // 1-based
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
