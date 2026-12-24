@@ -18,6 +18,7 @@ import (
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/rttype"
 	"cmd/compile/internal/staticdata"
+	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
@@ -811,8 +812,7 @@ func (w *walkState) convIfaceShapeType(src ir.Node) *types.Type {
 func makeTypeAssertDescriptor(target *types.Type, canFail bool) *obj.LSym {
 	// When converting from an interface to a non-empty interface. Needs a runtime call.
 	// Allocate an internal/abi.TypeAssert descriptor for that call.
-	lsym := types.LocalPkg.Lookup(fmt.Sprintf(".typeAssert.%d", typeAssertGen)).LinksymABI(obj.ABI0)
-	typeAssertGen++
+	lsym := types.LocalPkg.Lookup(".typeAssert." + staticinit.NameSuffix(&typeAssertGen)).LinksymABI(obj.ABI0)
 	c := rttype.NewCursor(lsym, 0, rttype.TypeAssert)
 	c.Field("Cache").WritePtr(typecheck.LookupRuntimeVar("emptyTypeAssertCache"))
 	c.Field("Inter").WritePtr(reflectdata.TypeLinksym(target))

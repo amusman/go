@@ -1359,6 +1359,9 @@ func bodyReaderFor(fn *ir.Func) (pri pkgReaderIndex, ok bool) {
 		base.AssertfAt(ok, base.Pos, "must have bodyReader for %v", fn) // must always be available
 	} else {
 		pri, ok = importBodyReader[fn.Sym()]
+		if ok && restricted() && !pri.dict.hasTypeParams() && !visibleBodies[fn.Sym()] {
+			return pkgReaderIndex{}, false
+		}
 	}
 	return
 }

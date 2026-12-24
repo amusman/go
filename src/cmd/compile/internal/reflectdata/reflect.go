@@ -439,7 +439,9 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 
 	sptrWeak := true
 	var sptr *obj.LSym
-	if !t.IsPtr() || t.IsPtrElem() {
+	// The pointer type may only be known because of another package in a
+	// merged compile.
+	if !t.IsPtr() || t.IsPtrElem() && base.Flag.FileTable == "" {
 		tptr := types.NewPtr(t)
 		if t.Sym() != nil || methods(tptr) != nil {
 			sptrWeak = false

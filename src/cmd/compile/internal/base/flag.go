@@ -130,6 +130,7 @@ type CmdFlags struct {
 	WB                 bool         "help:\"enable write barrier\"" // TODO: remove
 	IPOWrite           string       "help:\"write the package's unified IR stub to `file` instead of compiling the package\""
 	IPOMerge           string       "help:\"compile the packages whose stubs and object files are listed in `file`\""
+	FileTable          string       "help:\"start the table of source files with the names listed in `file` (for comparing objects with those of -ipomerge)\""
 	PgoProfile         string       "help:\"read profile or pre-process profile from `file`\""
 	ErrorURL           bool         "help:\"print explanatory URL with error message if applicable\""
 

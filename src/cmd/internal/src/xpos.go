@@ -189,6 +189,21 @@ func (t *PosTable) ResetFiles() {
 	t.numbered = nil
 }
 
+// Preload adds files to the file table of t, which must be empty.
+func (t *PosTable) Preload(files []string) {
+	if t.indexMap != nil {
+		panic("Preload of a PosTable that is in use")
+	}
+	t.baseList = append(t.baseList, nil)
+	t.indexMap = make(map[*PosBase]int)
+	t.nameMap = make(map[string]int)
+	for _, f := range files {
+		if _, ok := t.nameMap[f]; !ok {
+			t.nameMap[f] = len(t.nameMap)
+		}
+	}
+}
+
 // Pos returns the corresponding Pos for the given p.
 // If p cannot be translated via t, the function panics.
 func (t *PosTable) Pos(p XPos) Pos {

@@ -43,7 +43,8 @@ const (
 )
 
 func dumpexport() {
-	if base.Flag.IPOMerge != "" {
+	if mergedStub != nil {
+		mergedStub.NoteExports()
 		mergedSymIdx.Add(base.Ctxt)
 		return
 	}

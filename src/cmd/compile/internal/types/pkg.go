@@ -134,6 +134,7 @@ func InternString(b []byte) string {
 // merged compile.
 func ResetForPackage() {
 	NewPtrCacheEnabled = true
+	resetTFlags()
 	for _, pkg := range pkgMap {
 		pkg.Pathsym = nil
 		pkg.Direct = false
