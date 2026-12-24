@@ -129,3 +129,17 @@ func InternString(b []byte) string {
 	internedStringsmu.Unlock()
 	return s
 }
+
+// ResetForPackage resets the state that belongs to one package, for a
+// merged compile.
+func ResetForPackage() {
+	NewPtrCacheEnabled = true
+	for _, pkg := range pkgMap {
+		pkg.Pathsym = nil
+		pkg.Direct = false
+	}
+	nopkg.Pathsym = nil
+	// The symbols record which descriptors were written, and define the
+	// generated hash and equality functions.
+	typepkg.Syms = make(map[string]*Sym)
+}

@@ -450,3 +450,12 @@ func CheckLargeStacks() {
 		}
 	}
 }
+
+// ResetForPackage resets the state that belongs to one package, for a
+// merged compile. InitConfig resets the rest.
+func ResetForPackage() {
+	globalMapInitLsyms = nil
+	largeStackFrames = nil
+	nowritebarrierrecCheck = nil
+	ssaDumpInlined = nil
+}

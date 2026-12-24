@@ -1541,3 +1541,16 @@ func MarkUsedIfaceMethod(curfunc *ir.Func, n *ir.CallExpr) {
 		Add:  InterfaceMethodOffset(ityp, midx),
 	})
 }
+
+// ResetForPackage resets the state that belongs to one package, for a
+// merged compile.
+func ResetForPackage() {
+	clear(signatset)
+	signatslice = nil
+	ir.Pkgs.Itab.Syms = make(map[string]*types.Sym) // itabLsym writes new symbols only
+	clear(gcsymset)
+	dnameCount = 0
+	memhashvarlen = nil
+	memequalvarlen = nil
+	ZeroSize = 0
+}
