@@ -1286,13 +1286,13 @@ func namedBoolTest() {
 func identicalType() {
 	var i C = struct {
 		CImpl
-	}{} // ERROR "struct \{ CImpl \}\{\} escapes to heap"
+	}{} // ERROR "struct \{ CImpl \}\{\} does not escape"
 
 	i = struct {
 		CImpl
-	}{} // ERROR "struct \{ CImpl \}\{\} escapes to heap"
+	}{} // ERROR "struct \{ CImpl \}\{\} does not escape"
 
-	i.C()
+	i.C() // ERROR "devirtualizing i.C to struct { CImpl }" "inlining call to CImpl.C"
 }
 
 type GenericAImpl[T any] struct{ _ T }
