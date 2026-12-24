@@ -179,6 +179,71 @@ func CanInlineFuncs(funcs []*ir.Func, profile *pgoir.Profile) {
 	})
 }
 
+// CallSites returns the number of calls of fn in the source code of the whole
+// program, or 0 if that is not known, and whether fn has a loop.
+var CallSites = func(fn *ir.Func) (n int, loop bool) { return 0, false }
+
+// callSitesBudget returns the budget that the calls of fn get because there
+// are few of them, or 0. Inlining the only call of a function doesn't
+// duplicate it, or not much if fn is also used in another way.
+//
+// A function with a loop gets none: the cost of the call hardly matters
+// compared with the loop, which can lose registers to the variables of the
+// caller. With -d=ipoloops=2, it still gets one if there is a single call.
+func callSitesBudget(fn *ir.Func) int32 {
+	// The runtime has code that is sensitive to extra inlining.
+	if base.Flag.CompilingRuntime || types.IsRuntimePkg(fn.Sym().Pkg) {
+		return 0
+	}
+	n, hasLoop := CallSites(fn)
+	if hasLoop && (base.Debug.IPOLoops == 0 || base.Debug.IPOLoops == 2 && n != 1) {
+		return 0
+	}
+	switch {
+	case n == 1 && base.Debug.IPOSingle != 0:
+		return int32(base.Debug.IPOMaxCost)
+	case n > 1:
+		return int32(min(base.Debug.IPOFew/(n-1), base.Debug.IPOMaxCost))
+	}
+	return 0
+}
+
+var (
+	// singleSiteInlines has the inlining tree indexes of the calls in the
+	// local package that are the only call of a function.
+	singleSiteInlines = make(map[int]bool)
+
+	// fewCallSitesGrowth has the total cost of the functions that were
+	// inlined because of callSitesBudget, by caller.
+	fewCallSitesGrowth = make(map[*ir.Func]int32)
+)
+
+// ResetForPackage resets the state that belongs to one package.
+func ResetForPackage() {
+	clear(singleSiteInlines)
+	clear(fewCallSitesGrowth)
+}
+
+// isSingleCopy reports whether n, a call in caller, is where it is in the
+// source code, or in the inlined body of a function with a single call
+// site. If not, there are other copies of n.
+func isSingleCopy(caller *ir.Func, n *ir.CallExpr) bool {
+	pos := n.Pos()
+	for {
+		for i := base.Ctxt.PosTable.Pos(pos).Base().InliningIndex(); i >= 0; i = base.Ctxt.InlTree.Parent(i) {
+			if !singleSiteInlines[i] {
+				return false
+			}
+		}
+		if caller.OClosure == nil || caller.ClosureParent == nil {
+			return true
+		}
+		// Only the position of the closure itself says whether inlining
+		// copied it, not the positions in its body.
+		pos, caller = caller.OClosure.Pos(), caller.ClosureParent
+	}
+}
+
 func simdCreditMultiplier(fn *ir.Func) int32 {
 	for _, field := range fn.Type().RecvParamsResults() {
 		if field.Type.IsSIMD() {
@@ -236,6 +301,7 @@ func inlineBudget(fn *ir.Func, profile *pgoir.Profile, relaxed bool, verbose boo
 		// be very liberal here, if the closure is only called once, the budget is large
 		budget = max(budget, inlineClosureCalledOnceCost)
 	}
+	budget = max(budget, callSitesBudget(fn))
 
 	return budget
 }
@@ -636,7 +702,7 @@ opSwitch:
 			// Check whether we'd actually inline this call. Set
 			// log == false since we aren't actually doing inlining
 			// yet.
-			if ok, _, _ := canInlineCallExpr(v.curFunc, n, callee, v.isBigFunc, false, false); ok {
+			if ok, _, _ := canInlineCallExpr(v.curFunc, n, callee, v.isBigFunc, false, false, true); ok {
 				// mkinlcall would inline this call [1], so use
 				// the cost of the inline body as the cost of
 				// the call, as that is what will actually
@@ -979,13 +1045,16 @@ var InlineCall = func(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInde
 }
 
 // inlineCostOK returns true if call n from caller to callee is cheap enough to
-// inline. bigCaller indicates that caller is a big function.
+// inline. bigCaller indicates that caller is a big function. estimate
+// indicates that this is for the cost of caller. The budget for few call
+// sites is ignored then, so that caller can be inlined wherever it could be
+// without that budget.
 //
 // In addition to the "cost OK" boolean, it also returns
 //   - the "max cost" limit used to make the decision (which may differ depending on func size)
 //   - the score assigned to this specific callsite
 //   - whether the inlined function is "hot" according to PGO.
-func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce bool) (bool, int32, int32, bool) {
+func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce, estimate bool) (bool, int32, int32, bool) {
 	maxCost := int32(inlineMaxBudget)
 
 	if strings.HasPrefix(ir.FuncName(caller), "runtime_mapaccess1") && caller.Sym().Pkg.Path == "internal/runtime/maps" &&
@@ -1026,6 +1095,13 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 	if metric <= maxCost {
 		// Simple case. Function is already cheap enough.
 		return true, 0, metric, hot
+	}
+
+	if !estimate && !bigCaller && metric <= callSitesBudget(callee) && isSingleCopy(caller, n) {
+		if growth := fewCallSitesGrowth[caller] + callee.Inl.Cost; growth <= int32(base.Debug.IPOMaxGrowth) {
+			fewCallSitesGrowth[caller] = growth
+			return true, 0, metric, hot
+		}
 	}
 
 	// We'll also allow inlining of hot functions below inlineHotMaxBudget,
@@ -1078,7 +1154,7 @@ func parsePos(pos src.XPos, posTmp []src.Pos) ([]src.Pos, src.Pos) {
 // indicates that the 'cannot inline' reason should be logged.
 //
 // Preconditions: CanInline(callee) has already been called.
-func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCaller, closureCalledOnce bool, log bool) (bool, int32, bool) {
+func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCaller, closureCalledOnce bool, log, estimate bool) (bool, int32, bool) {
 	if callee.Inl == nil {
 		// callee is never inlinable.
 		if log && logopt.Enabled() {
@@ -1088,7 +1164,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 		return false, 0, false
 	}
 
-	ok, maxCost, callSiteScore, hot := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce)
+	ok, maxCost, callSiteScore, hot := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce, estimate)
 	if !ok {
 		// callee cost too high for this call site.
 		if log && logopt.Enabled() {
@@ -1175,7 +1251,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 //
 //	n.Left = mkinlcall(n.Left, fn, isddd)
 func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closureCalledOnce bool, profile *pgoir.Profile) *ir.InlinedCallExpr {
-	ok, score, hot := canInlineCallExpr(callerfn, n, fn, bigCaller, closureCalledOnce, true)
+	ok, score, hot := canInlineCallExpr(callerfn, n, fn, bigCaller, closureCalledOnce, true, false)
 	if !ok {
 		return nil
 	}
@@ -1186,7 +1262,12 @@ func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closur
 
 	parent := base.Ctxt.PosTable.Pos(n.Pos()).Base().InliningIndex()
 	sym := fn.Linksym()
+	sites, _ := CallSites(fn)
+	single := sites == 1 && isSingleCopy(callerfn, n)
 	inlIndex := base.Ctxt.InlTree.Add(parent, n.Pos(), sym, ir.FuncName(fn))
+	if single {
+		singleSiteInlines[inlIndex] = true
+	}
 
 	closureInitLSym := func(n *ir.CallExpr, fn *ir.Func) {
 		// The linker needs FuncInfo metadata for all inlined

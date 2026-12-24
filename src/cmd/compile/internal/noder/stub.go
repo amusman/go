@@ -48,6 +48,8 @@ type StubHeader struct {
 	SymABIs          string // content of the file
 	EmbedPatterns    map[string][]string
 	EmbedFiles       map[string]string
+
+	Calls []CallSummary
 }
 
 // A Stub is a package to compile.
@@ -61,7 +63,7 @@ type Stub struct {
 }
 
 // writeStub writes the local package's stub for use by a merged compile.
-func writeStub(file, data string) {
+func writeStub(file, data string, calls []CallSummary) {
 	h := StubHeader{
 		GoVersion:        runtime.Version(),
 		PkgPath:          base.Ctxt.Pkgpath,
@@ -73,6 +75,7 @@ func writeStub(file, data string) {
 		Complete:         base.Flag.Complete,
 		EmbedPatterns:    base.Flag.Cfg.Embed.Patterns,
 		EmbedFiles:       base.Flag.Cfg.Embed.Files,
+		Calls:            calls,
 	}
 	if file := base.Flag.SymABIs; file != "" {
 		b, err := os.ReadFile(file)

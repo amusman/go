@@ -7,6 +7,7 @@ package noder
 import (
 	"internal/pkgbits"
 	"maps"
+	"strings"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/inline"
@@ -33,6 +34,29 @@ func merged() bool { return base.Flag.IPOMerge != "" }
 // as an ordinary compile. It then can't use what an ordinary compile of the
 // local package doesn't know.
 func restricted() bool { return merged() && base.Flag.FileTable != "" }
+
+// Prepare sets up the optimizations that use all packages of the program.
+func Prepare(stubs []*Stub) {
+	if restricted() || base.Debug.IPOSingle == 0 && base.Debug.IPOFew == 0 {
+		return
+	}
+	count, loops := countCallSites(stubs)
+	inline.CallSites = func(fn *ir.Func) (n int, loop bool) {
+		sym := fn.Sym()
+		if sym == nil || fn.OClosure != nil {
+			return 0, false
+		}
+		name := sym.Name
+		if strings.Contains(name, "[") {
+			if base.Debug.IPOGeneric == 0 {
+				return 0, false
+			}
+			name = withoutTypeArgs(name)
+		}
+		name = sym.Pkg.Path + "." + name
+		return count[name], loops[name]
+	}
+}
 
 // visibleBodies has the functions of other packages whose bodies the
 // export data of the package's direct imports would hold.
