@@ -743,3 +743,39 @@ func ContainsClosure(f, c *Func) bool {
 	}
 	return false
 }
+
+// ResetForPackage resets the state that belongs to one package, for a
+// merged compile.
+func ResetForPackage() {
+	globClosgen = 0
+}
+
+// ResetToImported leaves f with what the compiler knows about an imported
+// function, for a merged compile.
+func (f *Func) ResetToImported() {
+	old := *f
+	*f = Func{
+		Nname:      old.Nname,
+		Pragma:     old.Pragma,
+		ABI:        old.ABI,
+		WasmImport: old.WasmImport,
+		WasmExport: old.WasmExport,
+	}
+	f.pos = old.pos
+	f.op = old.op
+	f.SetTypecheck(1)
+	f.SetDupok(old.Dupok())
+	f.SetWrapper(old.Wrapper())
+	if old.Inl != nil {
+		f.Inl = &Inline{
+			Cost:            old.Inl.Cost,
+			Properties:      old.Inl.Properties,
+			CanDelayResults: old.Inl.CanDelayResults,
+		}
+	}
+	if old.Stats != nil {
+		f.Stats = new(stats.Stats)
+	}
+	f.Nname.Defn = nil
+	f.Nname.Opt = nil
+}

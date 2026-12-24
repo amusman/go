@@ -353,3 +353,14 @@ func InitConst(n *ir.Name, noff int64, c ir.Node, wid int) {
 		base.Fatalf("InitConst unhandled OLITERAL %v", c)
 	}
 }
+
+// ResetForPackage resets the state that belongs to one package, for a
+// merged compile.
+func ResetForPackage() {
+	slicedataGen = 0
+	// FuncLinksym takes an existing symbol for one that was emitted.
+	for _, n := range funcsyms {
+		delete(n.Sym().Pkg.Syms, ir.FuncSymName(n.Sym()))
+	}
+	funcsyms = nil
+}
