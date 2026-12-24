@@ -220,6 +220,11 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	// Parse and typecheck input.
 	noder.LoadPackage(flag.Args())
+	if base.Flag.IPOWrite != "" {
+		dumpobj1(base.Flag.LowerO, modeCompilerObj)
+		finish()
+		return
+	}
 
 	// As a convenience to users (toolchain maintainers, in particular),
 	// when compiling a package named "main", we default the package
@@ -230,6 +235,13 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		types.LocalPkg.Prefix = "main"
 	}
 
+	compilePackage(symABIs)
+	finish()
+}
+
+// compilePackage compiles the package that was loaded into
+// typecheck.Target and writes its object file.
+func compilePackage(symABIs *ssagen.SymABIs) {
 	dwarfgen.RecordPackageName()
 
 	// Prepare for backend processing.
@@ -413,6 +425,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	logopt.FlushLoggedOpts(base.Ctxt, base.Ctxt.Pkgpath)
+}
+
+// finish ends the compile.
+func finish() {
 	base.ExitIfErrors()
 
 	base.FlushErrors()
