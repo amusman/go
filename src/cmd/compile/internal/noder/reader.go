@@ -4329,6 +4329,13 @@ func wrapType(typ *types.Type, target *ir.Package, seen map[string]*types.Type, 
 		}
 		// Wrapper generation is shared by structurally identical types.
 		// Share the cached TFlag too, without computing duplicate method sets.
+		// If prev is from an imported package, its TFlag isn't computed yet.
+		if needed && !prev.IsUntyped() && !prev.TFlagComputed() {
+			if !prev.IsInterface() {
+				typecheck.CalcMethods(prev)
+			}
+			prev.TFlag()
+		}
 		typ.CopyTFlagFrom(prev)
 		return
 	}
