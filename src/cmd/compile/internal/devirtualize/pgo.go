@@ -532,8 +532,8 @@ func rewriteInterfaceCall(call *ir.CallExpr, curfn, callee *ir.Func, concretetyp
 	argvars := append([]ir.Node(nil), args...)
 	call.Args = argvars
 
-	tmpnode := typecheck.TempAt(base.Pos, curfn, concretetyp)
-	tmpok := typecheck.TempAt(base.Pos, curfn, types.Types[types.TBOOL])
+	tmpnode := typecheck.TempAt(pos, curfn, concretetyp)
+	tmpok := typecheck.TempAt(pos, curfn, types.Types[types.TBOOL])
 
 	assert := ir.NewTypeAssertExpr(pos, recv, concretetyp)
 
@@ -604,7 +604,7 @@ func rewriteFunctionCall(call *ir.CallExpr, curfn, callee *ir.Func) ir.Node {
 	fnPC := ir.FuncPC(pos, fnIface, obj.ABIInternal)
 	concretePC := ir.FuncPC(pos, calleeIface, obj.ABIInternal)
 
-	pcEq := typecheck.Expr(curfn, ir.NewBinaryExpr(base.Pos, ir.OEQ, fnPC, concretePC))
+	pcEq := typecheck.Expr(curfn, ir.NewBinaryExpr(pos, ir.OEQ, fnPC, concretePC))
 
 	// TODO(go.dev/issue/61577): Handle callees that a closures and need a
 	// copy of the closure context from call. For now, we skip callees that
