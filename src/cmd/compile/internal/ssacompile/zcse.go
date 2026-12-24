@@ -22,7 +22,7 @@ func zcse(f *ssa.Func) {
 		for i := 0; i < len(b.Values); i++ {
 			v := b.Values[i]
 			if ssaop.OpcodeTable[v.Op].ArgLen == 0 && ssaop.OpcodeTable[v.Op].EarlyOk {
-				key := vkey{v.Op, keyFor(v), v.Aux, v.Type}
+				key := newVkey(v)
 				if vals[key] == nil {
 					vals[key] = v
 					if b != f.Entry {
@@ -47,7 +47,7 @@ func zcse(f *ssa.Func) {
 		for _, v := range b.Values {
 			for i, a := range v.Args {
 				if ssaop.OpcodeTable[a.Op].ArgLen == 0 && ssaop.OpcodeTable[a.Op].EarlyOk {
-					key := vkey{a.Op, keyFor(a), a.Aux, a.Type}
+					key := newVkey(a)
 					if rv, ok := vals[key]; ok {
 						v.SetArg(i, rv)
 					}
@@ -62,7 +62,19 @@ type vkey struct {
 	op ssaop.Op
 	ai int64       // aux int
 	ax ssa.Aux     // aux
-	t  *types.Type // type
+	t  *types.Type // type, or element type of a pointer
+	p  int         // number of pointers to t
+}
+
+// newVkey returns the key of the zero arg value v.
+func newVkey(v *ssa.Value) vkey {
+	// There can be several types that represent the same unnamed pointer type.
+	t, p := v.Type, 0
+	for t != nil && t.IsPtr() && t.Sym() == nil {
+		t = t.Elem()
+		p++
+	}
+	return vkey{v.Op, keyFor(v), v.Aux, t, p}
 }
 
 // keyFor returns the AuxInt portion of a  key structure uniquely identifying a
