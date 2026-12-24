@@ -542,9 +542,16 @@ func (ctxt *Link) loadlib() {
 	default:
 		log.Fatalf("invalid -strictdups flag value %d", *FlagStrictDups)
 	}
+	if *flagLibOrder != "" {
+		flags |= loader.FlagFirstDup
+	}
 	ctxt.loader = loader.NewLoader(flags, &ctxt.ErrorReporter.ErrorReporter)
 	ctxt.ErrorReporter.SymName = func(s loader.Sym) string {
 		return ctxt.loader.SymName(s)
+	}
+
+	if *flagLibOrder != "" {
+		orderLibs(ctxt, *flagLibOrder)
 	}
 
 	// ctxt.Library grows during the loop, so not a range loop.
@@ -3322,4 +3329,24 @@ func (ctxt *Link) isLLD() bool {
 		}
 	}
 	return false
+}
+
+// orderLibs adds the packages listed in file to ctxt.Library, in that order
+// and before the packages that ctxt.Library has already. Normally the order
+// comes from the import lists of the object files, starting with package
+// main. The first package that defines a dupok symbol then provides its content,
+// where normally the largest definition wins.
+func orderLibs(ctxt *Link, file string) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		Exitf("-liborder: %v", err)
+	}
+	root := ctxt.Library
+	ctxt.Library = nil
+	for _, pkg := range strings.Fields(string(data)) {
+		if ctxt.LibraryByPkg[pkg] == nil {
+			addlib(ctxt, "command line", "command line", pkg, goobj.FingerprintType{})
+		}
+	}
+	ctxt.Library = append(ctxt.Library, root...)
 }
