@@ -1,0 +1,106 @@
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+# Some functions of package reflect must not be inlined, although the
+# larger budgets of -ipo would allow it.
+
+# reflect.MakeFunc allocates an object that an assembly function keeps in
+# its frame. It must be in the heap: when the stack grows, the runtime
+# does not update that frame.
+go build -ipo=on -o makefunc.exe ./makefunc
+exec ./makefunc.exe
+stdout '^makefunc$'
+stdout -count=2 '^method 3$'
+
+# The linker keeps the method that is only found by name because of the
+# call to Value.MethodByName.
+go build -ipo=on -o byname.exe ./byname
+exec ./byname.exe Hello
+stdout '^hello 7$'
+
+-- go.mod --
+module reflect.test
+
+go 1.26
+-- makefunc/main.go --
+package main
+
+import (
+	"fmt"
+	"reflect"
+	"runtime"
+	"sync"
+)
+
+type T struct{ n int }
+
+func (t *T) Print() {
+	move()
+	fmt.Println("method", t.n)
+}
+
+// move moves the stack of the goroutine, overwrites the old one, and
+// collects garbage.
+func move() {
+	grow(100)
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() { grow(10) })
+	}
+	wg.Wait()
+	runtime.GC()
+}
+
+//go:noinline
+func grow(n int) byte {
+	var a [1000]byte
+	for i := range a {
+		a[i] = 0xff
+	}
+	if n > 0 {
+		a[n] = grow(n - 1)
+	}
+	return a[n/2]
+}
+
+func main() {
+	// A new goroutine has a small stack.
+	done := make(chan bool)
+	go func() {
+		test()
+		close(done)
+	}()
+	<-done
+}
+
+//go:noinline
+func test() {
+	fn := func(args []reflect.Value) []reflect.Value {
+		move()
+		fmt.Println("makefunc")
+		return nil
+	}
+	reflect.MakeFunc(reflect.TypeFor[func()](), fn).Call(nil)
+
+	v := reflect.ValueOf(&T{3})
+	v.Method(0).Interface().(func())()
+	v.Method(0).Interface().(func())()
+}
+-- byname/main.go --
+package main
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+)
+
+type T struct{ n int }
+
+func (t T) Hello() { fmt.Println("hello", t.n) }
+
+func main() {
+	reflect.ValueOf(T{7}).MethodByName(os.Args[1]).Call(nil)
+}
