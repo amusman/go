@@ -577,3 +577,43 @@ func (ctxt *Link) traverseAuxSyms(flag traverseFlag, fn func(parent *LSym, aux *
 		}
 	}
 }
+
+// A SymIdxTable has the preassigned indexes (see NumberSymEarly) of the
+// symbols of several packages. It takes the place of export data in a
+// compile of more than one package.
+type SymIdxTable map[symIdxKey]symIdx
+
+type symIdxKey struct {
+	name string
+	abi  ABI
+}
+
+type symIdx struct {
+	pkg string
+	idx int32
+}
+
+// Add adds the preassigned indexes of ctxt's symbols to t.
+func (t SymIdxTable) Add(ctxt *Link) {
+	for _, s := range ctxt.predefs {
+		t[symIdxKey{s.Name, s.ABI()}] = symIdx{objabi.PathToPrefix(ctxt.Pkgpath), s.SymIdx}
+	}
+}
+
+// Apply sets the index of the symbols that ctxt refers to and another
+// package defines. It must run before NumberSyms.
+func (t SymIdxTable) Apply(ctxt *Link) {
+	if len(t) == 0 {
+		return
+	}
+	ctxt.traverseSyms(traverseRefs|traverseAux, func(s *LSym) {
+		if s.PkgIdx != goobj.PkgIdxInvalid || s.OnList() || s.Indexed() || s.ContentAddressable() {
+			return
+		}
+		if x, ok := t[symIdxKey{s.Name, s.ABI()}]; ok {
+			s.Pkg = x.pkg // was "type" for a type descriptor
+			s.SymIdx = x.idx
+			s.Set(AttrIndexed, true)
+		}
+	})
+}

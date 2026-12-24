@@ -134,7 +134,8 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	// Record flags that affect the build result. (And don't
 	// record flags that don't, since that would cause spurious
 	// changes in the binary.)
-	dwarfgen.RecordFlags("B", "N", "l", "msan", "race", "asan", "shared", "dynlink", "dwarf", "dwarflocationlists", "dwarfbasentries", "smallframes", "spectre")
+	recordedLowerL = base.Flag.LowerL
+	recordFlags()
 
 	if !base.EnableTrace && base.Flag.LowerT {
 		log.Fatalf("compiler not built with support for -t")
@@ -217,6 +218,12 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	// types "eagerly", thus ssagen must be initialized AFTER
 	// the type system is ready.
 	ssagen.InitTables()
+
+	if base.Flag.IPOMerge != "" {
+		compileMerged()
+		finish()
+		return
+	}
 
 	// Parse and typecheck input.
 	noder.LoadPackage(flag.Args())
@@ -412,6 +419,7 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 	// Write object data to disk.
 	base.Timer.Start("be", "dumpobj")
 	dumpdata()
+	mergedSymIdx.Apply(base.Ctxt)
 	base.Ctxt.NumberSyms()
 	dumpobj()
 	if base.Flag.AsmHdr != "" {

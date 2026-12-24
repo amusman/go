@@ -129,6 +129,7 @@ type PosTable struct {
 	baseList []*PosBase
 	indexMap map[*PosBase]int
 	nameMap  map[string]int // Maps file symbol name to index for debug information.
+	numbered []*PosBase     // The bases that have a file index.
 }
 
 // XPos returns the corresponding XPos for the given pos,
@@ -143,6 +144,9 @@ func (t *PosTable) baseIndex(base *PosBase) int32 {
 	}
 
 	if i, ok := t.indexMap[base]; ok {
+		if base.fileIndex < 0 { // after ResetFiles
+			t.setFileIndex(base)
+		}
 		return int32(i)
 	}
 
@@ -160,14 +164,29 @@ func (t *PosTable) baseIndex(base *PosBase) int32 {
 	t.indexMap[base] = i
 	t.baseList = append(t.baseList, base)
 
+	t.setFileIndex(base)
+
+	return int32(i)
+}
+
+func (t *PosTable) setFileIndex(base *PosBase) {
 	fileIndex, ok := t.nameMap[base.absFilename]
 	if !ok {
 		fileIndex = len(t.nameMap)
 		t.nameMap[base.absFilename] = fileIndex
 	}
 	base.fileIndex = fileIndex
+	t.numbered = append(t.numbered, base)
+}
 
-	return int32(i)
+// ResetFiles makes the file table empty. Positions stay valid, but the file
+// index of one can only be used after a call to XPos with the same PosBase.
+func (t *PosTable) ResetFiles() {
+	clear(t.nameMap)
+	for _, base := range t.numbered {
+		base.fileIndex = -1
+	}
+	t.numbered = nil
 }
 
 // Pos returns the corresponding Pos for the given p.
