@@ -2500,8 +2500,13 @@ func (state *dodataState) dodataSect(ctxt *Link, symn sym.SymKind, syms []loader
 				jIsTypelink := sl[j].isTypelink
 
 				if iIsTypelink && jIsTypelink {
-					// typelink symbols sort by type string
-					return sl[i].typeStr < sl[j].typeStr
+					// typelink symbols sort by type string.
+					// Types of packages with the same name
+					// can have the same string.
+					if sl[i].typeStr != sl[j].typeStr {
+						return sl[i].typeStr < sl[j].typeStr
+					}
+					return ldr.SymName(si) < ldr.SymName(sj)
 				} else if iIsTypelink {
 					// typelink < non-typelink
 					return true
