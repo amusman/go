@@ -23,6 +23,10 @@ var BuiltinPkg *Pkg
 // LocalPkg is the package being compiled.
 var LocalPkg *Pkg
 
+// SelectorPkg is the package of the symbols of exported field and method
+// names. It is the first LocalPkg.
+var SelectorPkg *Pkg
+
 // UnsafePkg is package unsafe.
 var UnsafePkg *Pkg
 

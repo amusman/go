@@ -98,6 +98,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	types.LocalPkg = types.NewPkg(base.Ctxt.Pkgpath, "")
+	types.SelectorPkg = types.LocalPkg
 
 	// pseudo-package, for scoping
 	types.BuiltinPkg = types.NewPkg("go.builtin", "") // TODO(gri) name this package go.builtin?
