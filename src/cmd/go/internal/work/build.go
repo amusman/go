@@ -142,6 +142,15 @@ and test commands:
 		or, if set explicitly, has _race appended to it. Likewise for the -msan
 		and -asan flags. Using a -buildmode option that requires non-default compile
 		flags has a similar effect.
+	-ipo mode
+		optimize whole programs. The modes are "off" (the default), "on",
+		and "verify". The on mode compiles all packages of a program
+		together, which takes longer: a change in any package compiles the
+		whole program again. The verify mode uses no optimizations of the
+		on mode, compiles the packages separately as well, and reports an
+		error if the two binaries differ. The -ipo flag is available only
+		on go build, go install, and go test, and the verify mode only on
+		go build.
 	-json
 		Emit build output in JSON suitable for automated processing.
 		See 'go help buildjson' for the encoding details.
@@ -253,6 +262,8 @@ func init() {
 	AddBuildFlags(CmdInstall, DefaultBuildFlags)
 	AddCoverFlags(CmdBuild, nil)
 	AddCoverFlags(CmdInstall, nil)
+	AddIPOFlag(CmdBuild)
+	AddIPOFlag(CmdInstall)
 }
 
 // Note that flags consulted by other parts of the code
@@ -463,6 +474,7 @@ func oneMainPkg(pkgs []*load.Package) []*load.Package {
 var pkgsFilter = func(pkgs []*load.Package) []*load.Package { return pkgs }
 
 func runBuild(ctx context.Context, cmd *base.Command, args []string) {
+	CheckIPOFlags()
 	moduleLoader := modload.NewLoader()
 	moduleLoader.InitWorkfile()
 	BuildInit(moduleLoader)
@@ -692,6 +704,7 @@ func libname(args []string, pkgs []*load.Package) (string, error) {
 }
 
 func runInstall(ctx context.Context, cmd *base.Command, args []string) {
+	CheckIPOFlags()
 	moduleLoader := modload.NewLoader()
 	for _, arg := range args {
 		if strings.Contains(arg, "@") && !build.IsLocalImport(arg) && !filepath.IsAbs(arg) {

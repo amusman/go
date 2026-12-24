@@ -186,6 +186,15 @@
 //		or, if set explicitly, has _race appended to it. Likewise for the -msan
 //		and -asan flags. Using a -buildmode option that requires non-default compile
 //		flags has a similar effect.
+//	-ipo mode
+//		optimize whole programs. The modes are "off" (the default), "on",
+//		and "verify". The on mode compiles all packages of a program
+//		together, which takes longer: a change in any package compiles the
+//		whole program again. The verify mode uses no optimizations of the
+//		on mode, compiles the packages separately as well, and reports an
+//		error if the two binaries differ. The -ipo flag is available only
+//		on go build, go install, and go test, and the verify mode only on
+//		go build.
 //	-json
 //		Emit build output in JSON suitable for automated processing.
 //		See 'go help buildjson' for the encoding details.

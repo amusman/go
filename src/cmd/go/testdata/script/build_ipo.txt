@@ -1,0 +1,99 @@
+# Test go build -ipo, which compiles all packages of a program together.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+# The merged compile gives the same binary as separate compiles.
+go build -ipo=verify -o prog$GOEXE m
+stderr 'm: identical binaries'
+exec ./prog$GOEXE
+stdout '^7 5 hello$'
+
+go build -ipo -o prog$GOEXE m
+! stderr .
+exec ./prog$GOEXE
+stdout '^7 5 hello$'
+
+# A second build reuses the stubs, and an up-to-date binary.
+go build -ipo -x -o prog$GOEXE m
+! stderr 'compile.* -ipowrite='
+! stderr 'compile.* -ipomerge='
+
+# Packages that are not part of a program are compiled as usual.
+go build -ipo -a -x ./lib
+! stderr 'compile.* -ipo'
+
+go test -ipo -vet=off ./lib
+stdout '^ok'
+
+# Type errors are found when the stub is written.
+! go build -ipo -o prog$GOEXE ./bad
+stderr 'bad.go:4:.*undefined: x'
+! stderr '-ipomerge'
+
+! go build -ipo=maybe m
+stderr 'invalid -ipo value'
+! go test -ipo=verify ./lib
+stderr '-ipo=verify is only supported by go build'
+! go build -ipo -buildmode=plugin m
+stderr '-ipo is not supported with -buildmode=plugin'
+! go build -ipo '-gcflags=m/lib=-N' -o prog$GOEXE m
+stderr 'same compiler flags for all packages'
+
+-- go.mod --
+module m
+
+go 1.26
+-- m.go --
+package main
+
+import (
+	"fmt"
+	"m/lib"
+)
+
+func asm()
+
+func main() {
+	asm()
+	fmt.Println(lib.Max(3, 7), lib.Add(2, 3), lib.Text)
+}
+-- m.s --
+TEXT ·asm(SB),4,$0-0
+	RET
+-- lib/lib.go --
+package lib
+
+import _ "embed"
+
+//go:embed text
+var Text string
+
+func Max[T int | string](a, b T) T {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func Add(a, b int) int { return a + b }
+-- lib/text --
+hello
+-- lib/lib_test.go --
+package lib
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	if Add(1, 2) != 3 || Text != "hello\n" {
+		t.Fatal(Add(1, 2), Text)
+	}
+}
+-- bad/bad.go --
+package main
+
+func main() {
+	println(x)
+}

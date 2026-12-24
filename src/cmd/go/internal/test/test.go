@@ -718,6 +718,7 @@ func runTest(ctx context.Context, cmd *base.Command, args []string) {
 	ctx, span := trace.StartSpan(ctx, fmt.Sprint("Running ", cmd.Name(), " command"))
 	defer span.Done()
 
+	work.CheckIPOFlags()
 	work.FindExecCmd() // initialize cached result
 
 	work.BuildInit(moduleLoader)

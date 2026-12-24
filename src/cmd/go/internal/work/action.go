@@ -66,6 +66,8 @@ type Builder struct {
 
 	// Analysis in go test (see analysis.go).
 	analysis analysisState
+
+	ipoStage ipoStage // stage of new actions (see ipo.go)
 }
 
 // NOTE: Much of Action would not need to be exported if not for test.
@@ -117,6 +119,11 @@ type Action struct {
 	output     []byte // output redirect buffer (nil means use b.Print)
 
 	sh *Shell // lazily created per-Action shell; see Builder.Shell
+
+	// For -ipo (see ipo.go).
+	ipoStage   ipoStage
+	ipoRef     []*Action // Mode=="link": build actions of the reference
+	ipoLdflags []string  // Mode=="link": additional linker flags
 
 	// Execution state.
 	pending      int               // number of deps yet to complete
@@ -198,8 +205,9 @@ type actionJSON struct {
 
 // cacheKey is the key for the action cache.
 type cacheKey struct {
-	mode string
-	p    *load.Package
+	mode  string
+	p     *load.Package
+	stage ipoStage
 }
 
 func actionGraphJSON(a *Action) string {
@@ -274,6 +282,7 @@ const (
 func NewBuilder(workDir string, getVendorDir func() string) *Builder {
 	b := new(Builder)
 	b.getVendorDir = getVendorDir
+	b.ipoStage = ipoDefaultStage()
 
 	b.actionCache = make(map[cacheKey]*Action)
 	b.gccToolIDCache = make(map[string]string)
@@ -432,10 +441,12 @@ func readpkglist(s *modload.Loader, shlibpath string) (pkgs []*load.Package) {
 // TODO(rsc): Change the second key from *load.Package to interface{},
 // to make the caching in linkShared less awkward?
 func (b *Builder) cacheAction(mode string, p *load.Package, f func() *Action) *Action {
-	a := b.actionCache[cacheKey{mode, p}]
+	key := cacheKey{mode, p, b.ipoStage}
+	a := b.actionCache[key]
 	if a == nil {
 		a = f()
-		b.actionCache[cacheKey{mode, p}] = a
+		a.ipoStage = key.stage
+		b.actionCache[key] = a
 	}
 	return a
 }
@@ -930,6 +941,10 @@ func (b *Builder) LinkAction(s *modload.Loader, mode, depMode BuildMode, p *load
 			Mode:    "link",
 			Package: p,
 		}
+		if ipoActive {
+			defer func(old ipoStage) { b.ipoStage = old }(b.ipoStage)
+			b.ipoStage = ipoStage{kind: ipoStub}
+		}
 
 		exportAction := b.BuildExportAction(ModeBuild, depMode, p)
 		a1 := b.CompileAction(ModeBuild, depMode, p)
@@ -969,6 +984,9 @@ func (b *Builder) LinkAction(s *modload.Loader, mode, depMode BuildMode, p *load
 		// dependencies of a (except a1) must have completed building and have
 		// recorded their build IDs.
 		exportAction.Deps = append(exportAction.Deps, &Action{Mode: "nop", Deps: a.Deps[1:]})
+		if ipoVerify() {
+			b.addIPORef(a)
+		}
 		return a
 	})
 

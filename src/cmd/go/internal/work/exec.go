@@ -364,6 +364,14 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		}
 	}
 
+	if a.ipoStage.kind == ipoStub {
+		fmt.Fprintf(h, "ipo stub\n")
+		if len(p.EmbedFiles) > 0 {
+			// The merged compile reads the files.
+			fmt.Fprintf(h, "dir %s\n", p.Dir)
+		}
+	}
+
 	// Input files.
 	// TODO(matloob): once the build action depends on the cgo actions, we can
 	// use those actions' outputs instead of the file names and hashes.
@@ -391,6 +399,9 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		}
 		if a1.Mode == "preprocess PGO profile" {
 			fmt.Fprintf(h, "pgofile %s\n", b.fileHash(a1.built))
+		}
+		if a1.Mode == "ipo files" {
+			fmt.Fprintf(h, "ipo files %s\n", b.fileHash(a1.built))
 		}
 	}
 
@@ -2200,6 +2211,12 @@ func (b *Builder) linkActionID(a *Action) cache.ActionID {
 	// Toolchain-dependent configuration, shared with b.linkSharedActionID.
 	b.printLinkerConfig(h, p)
 
+	if ipoActive {
+		// The action IDs of the packages have the other inputs of the
+		// merged compile.
+		fmt.Fprintf(h, "ipo %s compile %s %q %q\n", cfg.BuildIPO, b.toolID("compile"), forcedGcflags, p.Internal.Gcflags)
+	}
+
 	// Input files.
 	for _, a1 := range a.Deps {
 		p1 := a1.Package
@@ -2284,8 +2301,11 @@ func (b *Builder) link(ctx context.Context, a *Action) (err error) {
 	}
 
 	importcfg := a.Objdir + "importcfg.link"
-	if err := b.writeLinkImportcfg(a, importcfg); err != nil {
-		return err
+	if !ipoActive {
+		archive := func(d *Action) string { return d.built }
+		if err := b.writeLinkImportcfg(a, importcfg, archive); err != nil {
+			return err
+		}
 	}
 
 	if err := AllowInstall(a); err != nil {
@@ -2300,7 +2320,12 @@ func (b *Builder) link(ctx context.Context, a *Action) (err error) {
 		}
 	}
 
-	if err := BuildToolchain.ld(b, a, a.Target, importcfg, a.Deps[0].built); err != nil {
+	if ipoActive {
+		err = b.ipoLink(a, importcfg)
+	} else {
+		err = BuildToolchain.ld(b, a, a.Target, importcfg, a.Deps[0].built)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -2313,7 +2338,9 @@ func (b *Builder) link(ctx context.Context, a *Action) (err error) {
 	return nil
 }
 
-func (b *Builder) writeLinkImportcfg(a *Action, file string) error {
+// writeLinkImportcfg writes the linker's import configuration for a to file.
+// The function archive returns the archive of a build action.
+func (b *Builder) writeLinkImportcfg(a *Action, file string, archive func(*Action) string) error {
 	// Prepare Go import cfg.
 	var icfg bytes.Buffer
 	for _, a1 := range a.Deps {
@@ -2321,7 +2348,7 @@ func (b *Builder) writeLinkImportcfg(a *Action, file string) error {
 		if p1 == nil {
 			continue
 		}
-		fmt.Fprintf(&icfg, "packagefile %s=%s\n", p1.ImportPath, a1.built)
+		fmt.Fprintf(&icfg, "packagefile %s=%s\n", p1.ImportPath, archive(a1))
 		if p1.Shlib != "" {
 			fmt.Fprintf(&icfg, "packageshlib %s=%s\n", p1.ImportPath, p1.Shlib)
 		}
@@ -2575,7 +2602,8 @@ func (b *Builder) linkShared(ctx context.Context, a *Action) (err error) {
 	}
 
 	importcfg := a.Objdir + "importcfg.link"
-	if err := b.writeLinkImportcfg(a, importcfg); err != nil {
+	archive := func(d *Action) string { return d.built }
+	if err := b.writeLinkImportcfg(a, importcfg, archive); err != nil {
 		return err
 	}
 
