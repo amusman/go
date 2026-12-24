@@ -2446,6 +2446,13 @@ func (state *dodataState) dodataSect(ctxt *Link, symn sym.SymKind, syms []loader
 				return iname < jname
 			}
 		}
+		if *flagLibOrder != "" {
+			// Symbol numbers depend on which object files have
+			// duplicates of a symbol.
+			if iname, jname := ldr.SymName(si), ldr.SymName(sj); iname != jname {
+				return iname < jname
+			}
+		}
 		return si < sj // break ties by symbol number
 	}
 

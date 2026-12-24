@@ -312,6 +312,7 @@ const (
 	// Loader.flags
 	FlagStrictDups = 1 << iota
 	FlagCheckLinkname
+	FlagFirstDup // use the first definition of a dupok symbol, not the largest
 )
 
 func NewLoader(flags uint32, reporter *ErrorReporter) *Loader {
@@ -478,7 +479,7 @@ func (st *loadState) addSym(name string, ver int, r *oReader, li uint32, kind in
 					// new symbol overwrites old symbol.
 					l.objSyms[oldi] = objSym{r.objidx, li}
 				}
-			} else if oldsz < sz {
+			} else if oldsz < sz && l.flags&FlagFirstDup == 0 {
 				// new symbol overwrites old symbol.
 				l.objSyms[oldi] = objSym{r.objidx, li}
 			}
