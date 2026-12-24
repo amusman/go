@@ -5,6 +5,8 @@
 package arm64
 
 import (
+	"internal/abi"
+
 	"cmd/internal/obj"
 	"cmd/internal/obj/arm64"
 	"cmd/internal/src"
@@ -59,6 +61,12 @@ func TestPairSpills(t *testing.T) {
 		lo, hi int16
 		name   obj.AddrName
 	}
+	pcdata := func(table int64) *obj.Prog {
+		p := &obj.Prog{As: obj.APCDATA}
+		p.From.SetConst(table)
+		p.To.SetConst(0)
+		return p
+	}
 
 	tests := []struct {
 		name      string
@@ -69,6 +77,7 @@ func TestPairSpills(t *testing.T) {
 		wantMOVD  int
 		wantNOP   int
 		wantPair  *pairWant
+		wantStmt  bool // for the fused instruction, if wantPair is set
 	}{
 		{
 			name: "adjacent LDRs fuse to LDP",
@@ -252,7 +261,7 @@ func TestPairSpills(t *testing.T) {
 			wantMOVD: 2,
 		},
 		{
-			name: "skip when second instruction is a statement boundary",
+			name: "second instruction is kept if it is a statement boundary",
 			setup: func() (*obj.Prog, []obj.JumpTable) {
 				// Statement-marked instructions (including those genssa
 				// reuses as inline marks, which it promotes to
@@ -265,7 +274,67 @@ func TestPairSpills(t *testing.T) {
 				p2.Pos = pos.WithIsStmt()
 				return chain(p1, p2), nil
 			},
+			wantLDP: 1, wantNOP: 1,
+			wantPair: &pairWant{as: arm64.ALDP, base: arm64.REGSP, off: 16, lo: arm64.REG_R0, hi: arm64.REG_R1, name: obj.NAME_AUTO},
+			wantStmt: true,
+		},
+		{
+			name: "skip when both instructions are statement boundaries",
+			setup: func() (*obj.Prog, []obj.JumpTable) {
+				var tab src.PosTable
+				pos := tab.XPos(src.MakePos(src.NewFileBase("f.go", "f.go"), 1, 1))
+				p1 := movdLoad(arm64.REG_R0, arm64.REGSP, 16)
+				p2 := movdLoad(arm64.REG_R1, arm64.REGSP, 24)
+				p1.Pos = pos.WithIsStmt()
+				p2.Pos = pos.WithIsStmt()
+				return chain(p1, p2), nil
+			},
 			wantMOVD: 2,
+		},
+		{
+			name: "argument liveness marks don't matter",
+			setup: func() (*obj.Prog, []obj.JumpTable) {
+				return chain(
+					movdStore(arm64.REG_R0, arm64.REGSP, 16),
+					pcdata(abi.PCDATA_ArgLiveIndex),
+					movdStore(arm64.REG_R1, arm64.REGSP, 24),
+				), nil
+			},
+			wantSTP: 1, wantNOP: 1,
+		},
+		{
+			name: "other PCDATA blocks fusion",
+			setup: func() (*obj.Prog, []obj.JumpTable) {
+				return chain(
+					movdStore(arm64.REG_R0, arm64.REGSP, 16),
+					pcdata(abi.PCDATA_UnsafePoint),
+					movdStore(arm64.REG_R1, arm64.REGSP, 24),
+				), nil
+			},
+			wantMOVD: 2,
+		},
+		{
+			name: "skip when a branch goes between the instructions",
+			setup: func() (*obj.Prog, []obj.JumpTable) {
+				p1 := movdStore(arm64.REG_R0, arm64.REGSP, 16)
+				mark := pcdata(abi.PCDATA_ArgLiveIndex)
+				p2 := movdStore(arm64.REG_R1, arm64.REGSP, 24)
+				br := &obj.Prog{As: arm64.ABEQ, To: obj.Addr{Type: obj.TYPE_BRANCH}}
+				br.To.SetTarget(mark)
+				return chain(br, p1, mark, p2), nil
+			},
+			wantMOVD: 2,
+		},
+		{
+			name: "no base register means the frame, like SP",
+			setup: func() (*obj.Prog, []obj.JumpTable) {
+				return chain(
+					param(movdStore(arm64.REG_R0, obj.REG_NONE, 16)),
+					param(movdStore(arm64.REG_R1, arm64.REGSP, 24)),
+				), nil
+			},
+			wantSTP: 1, wantNOP: 1,
+			wantPair: &pairWant{as: arm64.ASTP, base: arm64.REGSP, off: 16, lo: arm64.REG_R0, hi: arm64.REG_R1, name: obj.NAME_PARAM},
 		},
 		{
 			name: "at the encodable bound fuses",
@@ -402,6 +471,9 @@ func TestPairSpills(t *testing.T) {
 				if fused.As == arm64.ASTP {
 					regs, mem = &fused.From, &fused.To
 				}
+				if isStmt := fused.Pos.IsStmt() == src.PosIsStmt; isStmt != tt.wantStmt {
+					t.Errorf("fused instruction is a statement: %v, want %v", isStmt, tt.wantStmt)
+				}
 				if fused.As != w.as {
 					t.Errorf("fused As = %v, want %v", fused.As, w.as)
 				}
@@ -415,5 +487,64 @@ func TestPairSpills(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPairSpillsSizes checks the instructions used for each kind of register.
+func TestPairSpillsSizes(t *testing.T) {
+	const r, f = arm64.REG_R0, arm64.REG_F0
+	tests := []struct {
+		load1, load2 obj.As
+		reg          int16
+		size         int64
+		ldp, stp     obj.As // AXXX if these can't be paired
+	}{
+		{arm64.AMOVD, arm64.AMOVD, r, 8, arm64.ALDP, arm64.ASTP},
+		{arm64.AMOVW, arm64.AMOVW, r, 4, arm64.ALDPSW, arm64.ASTPW},
+		{arm64.AMOVWU, arm64.AMOVWU, r, 4, arm64.ALDPW, arm64.ASTPW},
+		{arm64.AMOVW, arm64.AMOVWU, r, 4, obj.AXXX, arm64.ASTPW},
+		{arm64.AFMOVS, arm64.AFMOVS, f, 4, arm64.AFLDPS, arm64.AFSTPS},
+		{arm64.AFMOVD, arm64.AFMOVD, f, 8, arm64.AFLDPD, arm64.AFSTPD},
+		{arm64.AFMOVQ, arm64.AFMOVQ, f, 16, arm64.AFLDPQ, arm64.AFSTPQ},
+		{arm64.AMOVD, arm64.AFMOVD, r, 8, obj.AXXX, obj.AXXX},
+		{arm64.AMOVH, arm64.AMOVH, r, 2, obj.AXXX, obj.AXXX},
+	}
+	for _, tt := range tests {
+		for _, load := range []bool{false, true} {
+			// At the last offset that can be encoded, and one after that.
+			// The offset is relative to framesize+8.
+			for _, off := range []int64{63*tt.size - 32, 64*tt.size - 32} {
+				reg2 := tt.reg + 1
+				if tt.load2 == arm64.AFMOVD {
+					reg2 = arm64.REG_F1
+				}
+				p := &obj.Prog{As: tt.load1}
+				q := &obj.Prog{As: tt.load2}
+				p.Link = q
+				for i, x := range []*obj.Prog{p, q} {
+					mem := obj.Addr{Type: obj.TYPE_MEM, Name: obj.NAME_AUTO, Reg: arm64.REGSP, Offset: off + int64(i)*tt.size}
+					reg := obj.Addr{Type: obj.TYPE_REG, Reg: []int16{tt.reg, reg2}[i]}
+					if load {
+						x.From, x.To = mem, reg
+					} else {
+						x.From, x.To = reg, mem
+					}
+				}
+				want := tt.stp
+				if load {
+					want = tt.ldp
+				}
+				if want == obj.AXXX || off+32 > 63*tt.size {
+					want = tt.load1
+				}
+				pairSpills(p, 24, nil)
+				if p.As != want {
+					t.Errorf("%v, %v (load=%v) at %d: got %v, want %v", tt.load1, tt.load2, load, off, p.As, want)
+				}
+				if fused := q.As == obj.ANOP; fused != (want != tt.load1) {
+					t.Errorf("%v, %v (load=%v) at %d: second instruction is %v", tt.load1, tt.load2, load, off, q.As)
+				}
+			}
+		}
 	}
 }

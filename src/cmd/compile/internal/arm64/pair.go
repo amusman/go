@@ -10,47 +10,94 @@ import (
 	"cmd/internal/obj"
 	"cmd/internal/obj/arm64"
 	"cmd/internal/src"
+	"internal/abi"
 )
 
-// movdImmMemInfo describes a plain "MOVD reg, off(base)" or "MOVD off(base), reg"
-// instruction. base, off, name, and sym record the memory operand's base
-// register, offset, addressing class (NAME_AUTO or NAME_PARAM), and symbol;
-// reg is the register stored or loaded, and isLoad distinguishes the two
-// forms.
-type movdImmMemInfo struct {
+// stackAccess describes a plain load or store of one register at an
+// immediate offset from a base register, like "MOVD reg, off(base)" or
+// "FMOVS off(base), reg". base, off, name, and sym record the memory operand's
+// base register, offset, addressing class (NAME_AUTO or NAME_PARAM), and
+// symbol; reg is the register stored or loaded, and size how many bytes.
+type stackAccess struct {
 	base, reg int16
 	off       int64
 	name      obj.AddrName
 	sym       *obj.LSym
+	size      int64
+	pairAs    obj.As // instruction that does two such accesses
 	isLoad    bool
 }
 
-// movdImmMem decodes p into a movdImmMemInfo. ok reports whether p is a
-// plain MOVD load or store using an immediate-offset addressing form
+// decodeStackAccess decodes p into a stackAccess. ok reports whether p is a
+// plain load or store using an immediate-offset addressing form
 // suitable for LDP/STP coalescing.
-func movdImmMem(p *obj.Prog) (info movdImmMemInfo, ok bool) {
-	if p.As != arm64.AMOVD || p.Scond != 0 || p.Reg != 0 {
-		return movdImmMemInfo{}, false
+func decodeStackAccess(p *obj.Prog) (s stackAccess, ok bool) {
+	var load, store obj.As
+	loReg, hiReg := int16(arm64.REG_R0), int16(arm64.REG_R31)
+	switch p.As {
+	case arm64.AMOVD:
+		s.size, load, store = 8, arm64.ALDP, arm64.ASTP
+	case arm64.AMOVW:
+		s.size, load, store = 4, arm64.ALDPSW, arm64.ASTPW
+	case arm64.AMOVWU:
+		s.size, load, store = 4, arm64.ALDPW, arm64.ASTPW
+	case arm64.AFMOVS:
+		s.size, load, store = 4, arm64.AFLDPS, arm64.AFSTPS
+		loReg, hiReg = arm64.REG_F0, arm64.REG_F31
+	case arm64.AFMOVD:
+		s.size, load, store = 8, arm64.AFLDPD, arm64.AFSTPD
+		loReg, hiReg = arm64.REG_F0, arm64.REG_F31
+	case arm64.AFMOVQ:
+		s.size, load, store = 16, arm64.AFLDPQ, arm64.AFSTPQ
+		loReg, hiReg = arm64.REG_F0, arm64.REG_F31
+	default:
+		return stackAccess{}, false
+	}
+	if p.Scond != 0 || p.Reg != 0 {
+		return stackAccess{}, false
 	}
 	var a *obj.Addr
 	switch {
 	case p.From.Type == obj.TYPE_MEM && p.To.Type == obj.TYPE_REG:
-		// Plain load: MOVD mem, reg.
 		a = &p.From
-		info.reg = p.To.Reg
-		info.isLoad = true
+		s.reg = p.To.Reg
+		s.isLoad = true
+		s.pairAs = load
 	case p.From.Type == obj.TYPE_REG && p.To.Type == obj.TYPE_MEM:
-		// Plain store: MOVD reg, mem.
 		a = &p.To
-		info.reg = p.From.Reg
+		s.reg = p.From.Reg
+		s.pairAs = store
 	default:
-		return movdImmMemInfo{}, false
+		return stackAccess{}, false
 	}
 	if a.Index != 0 || (a.Name != obj.NAME_AUTO && a.Name != obj.NAME_PARAM) {
-		return movdImmMemInfo{}, false
+		return stackAccess{}, false
 	}
-	info.base, info.off, info.name, info.sym = a.Reg, a.Offset, a.Name, a.Sym
-	return info, true
+	if s.reg < loReg || s.reg > hiReg {
+		return stackAccess{}, false
+	}
+	s.base, s.off, s.name, s.sym = a.Reg, a.Offset, a.Name, a.Sym
+	if s.base == obj.REG_NONE {
+		// Both mean the frame. The spills that defframe inserts have no register.
+		s.base = arm64.REGSP
+	}
+	return s, true
+}
+
+// nextInst returns the first Prog after p that is an instruction, skipping
+// those that don't matter for pairing.
+func nextInst(p *obj.Prog) *obj.Prog {
+	for q := p.Link; q != nil; q = q.Link {
+		switch {
+		case q.As == obj.ANOP || q.As == obj.AFUNCDATA:
+		case q.As == obj.APCDATA && q.From.Offset == abi.PCDATA_ArgLiveIndex:
+			// Says which arguments have been spilled, for tracebacks. These
+			// don't happen between the spills.
+		default:
+			return q
+		}
+	}
+	return nil
 }
 
 // ssaGenFinish runs after genssa has emitted all of a function's Progs,
@@ -64,8 +111,9 @@ func ssaGenFinish(pp *objw.Progs) {
 	pairSpills(pp.Text, pp.Text.To.Offset, pp.CurFunc.LSym.Func().JumpTables)
 }
 
-// pairSpills fuses strictly-adjacent MOVD load or store pairs that target the
-// same base register at consecutive 8-byte offsets into a single LDP or STP.
+// pairSpills fuses adjacent pairs of loads or stores that target the same base
+// register at consecutive offsets into a single LDP or STP (or one of their
+// variants for other sizes and for floating point registers).
 // text is the function's first Prog, framesize its final frame size, and
 // jumpTables its resolved jump tables.
 //
@@ -73,8 +121,10 @@ func ssaGenFinish(pp *objw.Progs) {
 // (cmd/compile/internal/ssa/pair.go) cannot perform: that pass runs before
 // regalloc and only sees source-level loads/stores, so the STR/LDR pairs that
 // regalloc later inserts for OpStoreReg/OpLoadReg never get a chance to be
-// paired. Doing the fusion here, as the last step of code generation, keeps the
-// optimization in the compiler so the assembler can stay a simple translator.
+// paired. The "spill pair" pass, after regalloc, moves them next to each other,
+// in the code and on the stack. Doing the fusion here, as the last step of
+// code generation, keeps the optimization in the compiler so the assembler can
+// stay a simple translator.
 func pairSpills(text *obj.Prog, framesize int64, jumpTables []obj.JumpTable) {
 	// Branch and jump-table targets, collected lazily once a candidate pair
 	// survives the cheaper checks; most functions have no candidates.
@@ -83,7 +133,7 @@ func pairSpills(text *obj.Prog, framesize int64, jumpTables []obj.JumpTable) {
 	// second instruction would skip the work the LDP/STP now does at the
 	// first instruction's position.
 	var isTarget map[*obj.Prog]bool
-	targets := func() map[*obj.Prog]bool {
+	targetBetween := func(p, q *obj.Prog) bool { // in (p, q]
 		if isTarget == nil {
 			isTarget = map[*obj.Prog]bool{}
 			for p := text; p != nil; p = p.Link {
@@ -97,19 +147,25 @@ func pairSpills(text *obj.Prog, framesize int64, jumpTables []obj.JumpTable) {
 				}
 			}
 		}
-		return isTarget
+		for p != q {
+			p = p.Link
+			if isTarget[p] {
+				return true
+			}
+		}
+		return false
 	}
 	for p := text; p != nil; p = p.Link {
-		q := p.Link
-		if q == nil {
-			continue
-		}
-		a, ok := movdImmMem(p)
+		a, ok := decodeStackAccess(p)
 		if !ok {
 			continue
 		}
-		b, ok := movdImmMem(q)
-		if !ok || a.isLoad != b.isLoad {
+		q := nextInst(p)
+		if q == nil {
+			break
+		}
+		b, ok := decodeStackAccess(q)
+		if !ok || a.pairAs != b.pairAs {
 			continue
 		}
 		if a.base != b.base || a.name != b.name {
@@ -129,24 +185,31 @@ func pairSpills(text *obj.Prog, framesize int64, jumpTables []obj.JumpTable) {
 			// fine; no address depends on it.)
 			continue
 		}
+		// Normally p becomes the paired instruction, and q goes away.
+		keep, drop := p, q
 		if q.Pos.IsStmt() == src.PosIsStmt {
 			// q carries a statement boundary, and may also be registered
 			// as an inline mark: genssa promotes instructions it reuses
 			// as inline marks to statements. Reducing q to a 0-byte ANOP
 			// would drop the statement from the line tables and violate
 			// the invariant that inline marks are never zero-sized (they
-			// are identified by PC).
-			continue
+			// are identified by PC). So keep q instead, unless the same
+			// is true for p.
+			if p.Pos.IsStmt() == src.PosIsStmt {
+				continue
+			}
+			keep, drop = q, p
 		}
 		lo, hi := a, b
 		if lo.off > hi.off {
 			lo, hi = hi, lo
 		}
-		if hi.off != lo.off+8 {
+		if hi.off != lo.off+lo.size {
 			continue
 		}
 		// Fuse only when the result will encode as a single LDP/STP, whose
-		// signed 7-bit immediate scaled by 8 covers offsets [-512, 504].
+		// signed 7-bit immediate is scaled by the size of one register. For
+		// 8-byte registers it covers offsets [-512, 504].
 		// The assembler resolves a NAME_AUTO offset to off+framesize+8
 		// (the 8 is the saved LR) and a NAME_PARAM offset to
 		// off+framesize+24 or +32 depending on frame alignment padding —
@@ -172,23 +235,25 @@ func pairSpills(text *obj.Prog, framesize int64, jumpTables []obj.JumpTable) {
 			biasLo = framesize + 32
 			biasHi = biasLo
 		}
-		if lo.off%8 != 0 || lo.off+biasLo < -512 || lo.off+biasHi > 504 {
+		encodable := func(off int64) bool {
+			return off%lo.size == 0 && -64 <= off/lo.size && off/lo.size <= 63
+		}
+		if !encodable(lo.off+biasLo) || !encodable(lo.off+biasHi) {
 			continue
 		}
-		if targets()[q] {
+		if targetBetween(p, q) {
 			continue
 		}
 		mem := obj.Addr{Type: obj.TYPE_MEM, Reg: lo.base, Offset: lo.off, Name: lo.name, Sym: lo.sym}
 		regs := obj.Addr{Type: obj.TYPE_REGREG, Reg: lo.reg, Offset: int64(hi.reg)}
+		keep.As = a.pairAs
 		if a.isLoad {
-			p.As = arm64.ALDP
-			p.From, p.To = mem, regs
+			keep.From, keep.To = mem, regs
 		} else {
-			p.As = arm64.ASTP
-			p.From, p.To = regs, mem
+			keep.From, keep.To = regs, mem
 		}
-		// Reduce q to a 0-byte ANOP rather than unlinking it so that
-		// branch targets referencing q remain valid.
-		obj.Nopout(q)
+		// Reduce drop to a 0-byte ANOP rather than unlinking it so that
+		// references to it remain valid.
+		obj.Nopout(drop)
 	}
 }
