@@ -269,7 +269,9 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	noder.MakeWrappers(typecheck.Target) // must happen after inlining
 
-	// Must happen after inlining and MakeWrappers, see noder.DropUnusedImportedInsts.
+	// Must happen after inlining and MakeWrappers, see noder.KeepInlinedInsts
+	// and noder.DropUnusedImportedInsts.
+	noder.KeepInlinedInsts(typecheck.Target, profile)
 	noder.DropUnusedImportedInsts(typecheck.Target)
 
 	// Get variable capture right in for loops.

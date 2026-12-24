@@ -15,7 +15,9 @@ import (
 	"strings"
 
 	"cmd/compile/internal/base"
+	"cmd/compile/internal/devirtualize"
 	"cmd/compile/internal/inline"
+	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/midway"
 	"cmd/compile/internal/pgoir"
@@ -237,12 +239,18 @@ func unified(m posMap, noders []*noder) {
 	// For functions originally came from package runtime,
 	// mark as norace to prevent instrumenting, see issue #60439.
 	for _, fn := range target.Funcs {
-		if !base.Flag.CompilingRuntime && types.RuntimeSymName(fn.Sym()) != "" {
-			fn.Pragma |= ir.Norace
-		}
+		markRuntimeNorace(fn)
 	}
 
 	base.ExitIfErrors() // just in case
+}
+
+// markRuntimeNorace marks fn as norace if it is from package runtime
+// but compiled in another package.
+func markRuntimeNorace(fn *ir.Func) {
+	if !base.Flag.CompilingRuntime && types.RuntimeSymName(fn.Sym()) != "" {
+		fn.Pragma |= ir.Norace
+	}
 }
 
 // readBodies iteratively expands all pending dictionaries and
@@ -308,8 +316,8 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 		// correctly (#56280).
 		//
 		// We know these functions were already compiled in an imported
-		// package though, so we don't need to actually apply InlineCalls or
-		// save the function bodies any further than this.
+		// package though. We only need their bodies again if they are still
+		// called after inlining, see KeepInlinedInsts.
 		//
 		// We can also lower the -m flag to 0, to suppress duplicate "can
 		// inline" diagnostics reported against the imported package. Again,
@@ -322,9 +330,74 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 		base.Flag.LowerM = oldLowerM
 
 		for _, fn := range inlDecls {
-			fn.Body = nil // free memory
+			if allowGenericsDedup() {
+				inlinedInstBodies[fn] = fn.Body
+			}
+			// Don't let the inliner walk the body.
+			fn.Body = nil
 		}
 	}
+}
+
+// inlinedInstBodies holds the bodies of the generic instantiations that
+// were read during inlining, until KeepInlinedInsts.
+var inlinedInstBodies = make(map[*ir.Func]ir.Nodes)
+
+// KeepInlinedInsts adds the generic instantiations to target that were first
+// referenced by inlined function bodies, and still are referenced after
+// inlining. Without their bodies, escape analysis would have to assume that
+// their pointer arguments escape. Like all functions added to target after
+// inlining, they have calls inlined here.
+//
+// They are marked as compiled by an imported package, so that
+// DropUnusedImportedInsts can drop those that turn out to be unused.
+func KeepInlinedInsts(target *ir.Package, profile *pgoir.Profile) {
+	inlProfile := profile
+	if base.Debug.PGOInline == 0 {
+		inlProfile = nil
+	}
+
+	// The functions added here can refer to more instantiations.
+	for i := 0; i < len(target.Funcs) && len(inlinedInstBodies) > 0; i++ {
+		fn := target.Funcs[i]
+		if fn.IsClosure() {
+			continue // visited with the enclosing function
+		}
+		ir.VisitFuncAndClosures(fn, func(n ir.Node) {
+			callee := referencedFunc(n)
+			if callee == nil {
+				return
+			}
+			body, ok := inlinedInstBodies[callee]
+			if !ok {
+				return
+			}
+			delete(inlinedInstBodies, callee)
+			callee.Body = body
+			callee.SetCompiledByImport(true)
+			markRuntimeNorace(callee)
+			target.Funcs = append(target.Funcs, callee)
+
+			funcs := []*ir.Func{callee}
+			ir.VisitFuncAndClosures(callee, func(n ir.Node) {
+				if n, ok := n.(*ir.ClosureExpr); ok {
+					funcs = append(funcs, n.Func)
+				}
+			})
+
+			// The imported package has already reported the inlining.
+			oldLowerM := base.Flag.LowerM
+			base.Flag.LowerM = 0
+			for _, fn := range slices.Backward(funcs) {
+				if profile != nil && base.Debug.PGODevirtualize > 0 {
+					devirtualize.ProfileGuided(fn, profile)
+				}
+				interleaved.DevirtualizeAndInlineFunc(fn, inlProfile)
+			}
+			base.Flag.LowerM = oldLowerM
+		})
+	}
+	clear(inlinedInstBodies)
 }
 
 // allowGenericsDedup reports whether unused imported generic instantiations may be dropped.
