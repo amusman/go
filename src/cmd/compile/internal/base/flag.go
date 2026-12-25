@@ -188,7 +188,9 @@ func ParseFlags() {
 	Debug.AlignHot = 1
 	Debug.InlFuncsWithClosures = 1
 	Debug.InlStaticInit = 1
+	Debug.IPOFew = 320
 	Debug.IPOGeneric = 1
+	Debug.IPOLoops = 2
 	Debug.IPOMaxCost = 800
 	Debug.IPOMaxGrowth = 5000
 	Debug.IPOSingle = 1

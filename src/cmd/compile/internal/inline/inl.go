@@ -189,7 +189,8 @@ var CallSites = func(fn *ir.Func) (n int, loop bool) { return 0, false }
 //
 // A function with a loop gets none: the cost of the call hardly matters
 // compared with the loop, which can lose registers to the variables of the
-// caller. With -d=ipoloops=2, it still gets one if there is a single call.
+// caller. With -d=ipoloops=2, the default, it still gets one if there is a
+// single call.
 func callSitesBudget(fn *ir.Func) int32 {
 	// The runtime has code that is sensitive to extra inlining.
 	if base.Flag.CompilingRuntime || types.IsRuntimePkg(fn.Sym().Pkg) {
