@@ -6,7 +6,7 @@
 
 env GO111MODULE=on
 
-go build -ipo -o prog$GOEXE m
+go build -ipo -gcflags=all=-d=ipofew=0,ipoloops=0 -o prog$GOEXE m
 exec ./prog$GOEXE
 stdout '^done [1-9]'
 go tool nm prog$GOEXE
@@ -15,7 +15,7 @@ go tool nm prog$GOEXE
 ! stdout ' m/lib\.Once$'
 # The callee of a function with a single call site.
 ! stdout ' m/lib\.once2$'
-# A function with a loop gets only the ordinary budget.
+# With ipoloops=0, a function with a loop gets only the ordinary budget.
 stdout ' m/lib\.withLoop$'
 stdout ' m/lib\.withLoopTwice$'
 # The other call is in a function that nothing calls.
@@ -38,10 +38,21 @@ go tool nm prog$GOEXE
 ! stdout ' m/lib\.withLoop$'
 ! stdout ' m/lib\.withLoopTwice$'
 
-go build -ipo -gcflags=all=-d=ipoloops=2 -o prog$GOEXE m
+# By default, it gets the larger one if it has a single call site.
+go build -ipo -o prog$GOEXE m
 go tool nm prog$GOEXE
 ! stdout ' m/lib\.withLoop$'
 stdout ' m/lib\.withLoopTwice$'
+
+# By default, a function with two call sites is inlined if it is not too big.
+go build -ipo -gcflags=all=-m -o prog$GOEXE m
+stderr 'inlining call to lib\.Twice'
+# One of the two call sites is in the function itself.
+! stderr 'inlining call to lib\.Recursive'
+exec ./prog$GOEXE
+stdout '^done [1-9]'
+go tool nm prog$GOEXE
+! stdout ' m/lib\.Twice$'
 
 -- go.mod --
 module m
@@ -64,6 +75,7 @@ func main() {
 	n += lib.Copied(1) + lib.Copied(2)
 	n += lib.Generic(1) + lib.Generic("x")
 	n += new(lib.T).Method(3) + len(lib.InString(1))
+	n += lib.Recursive(4)
 	fmt.Println("done", n, S{})
 }
 -- lib/lib.go --
@@ -120,6 +132,13 @@ func Twice(n int) int {
 	n = sink[n%10]*n + sink[n%9]*n + sink[n%8]*n + sink[n%7]*n + sink[n%6]*n
 	os.Getpid()
 	return n
+}
+
+func Recursive(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return sink[n]*n + sink[n+1]*n + sink[n/2]*n + sink[n/3]*n + Recursive(n-1)
 }
 
 func Copied(n int) int { return inTwoCopies(n) }
