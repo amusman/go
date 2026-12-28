@@ -118,8 +118,39 @@ type Profile struct {
 	WeightedCG *IRGraph
 }
 
-// New generates a profile-graph from the profile or pre-processed profile.
+// New generates a profile-graph from the profile or pre-processed profile
+// for the functions of the local package.
 func New(profileFile string) (*Profile, error) {
+	base, err := load(profileFile)
+	if err != nil {
+		return nil, err
+	}
+	if base.TotalWeight == 0 {
+		return nil, nil // accept but ignore profile with no samples.
+	}
+
+	// Create package-level call graph with weights from profile and IR.
+	wg := createIRGraph(base.NamedEdgeMap)
+
+	return &Profile{
+		Profile:    base,
+		WeightedCG: wg,
+	}, nil
+}
+
+// loaded holds the profile that load has read. Nothing modifies it, so a
+// merged compile can use it for all packages.
+var loaded struct {
+	file    string
+	profile *pgo.Profile
+}
+
+// load reads the profile or pre-processed profile.
+func load(profileFile string) (*pgo.Profile, error) {
+	if loaded.file == profileFile {
+		return loaded.profile, nil
+	}
+
 	f, err := os.Open(profileFile)
 	if err != nil {
 		return nil, fmt.Errorf("error opening profile: %w", err)
@@ -145,17 +176,8 @@ func New(profileFile string) (*Profile, error) {
 		}
 	}
 
-	if base.TotalWeight == 0 {
-		return nil, nil // accept but ignore profile with no samples.
-	}
-
-	// Create package-level call graph with weights from profile and IR.
-	wg := createIRGraph(base.NamedEdgeMap)
-
-	return &Profile{
-		Profile:    base,
-		WeightedCG: wg,
-	}, nil
+	loaded.file, loaded.profile = profileFile, base
+	return base, nil
 }
 
 // createIRGraph builds the IRGraph by visiting all the ir.Func in decl list
