@@ -221,6 +221,9 @@ var (
 
 // ResetForPackage resets the state that belongs to one package.
 func ResetForPackage() {
+	clear(candHotCalleeMap)
+	clear(candHotEdgeMap)
+	clear(hasHotCall)
 	clear(singleSiteInlines)
 	clear(fewCallSitesGrowth)
 }
