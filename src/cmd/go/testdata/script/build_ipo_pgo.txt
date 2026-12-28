@@ -1,0 +1,134 @@
+# Test go build -ipo together with -pgo.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+# The go command hands the profile to the merged compile.
+go build -ipo -n -pgo=$GOROOT/src/cmd/compile/default.pgo -o prog$GOEXE m
+stderr 'compile.* -ipomerge=.* -pgoprofile='
+
+# With a profile, too, the merged compile gives the same binary as separate
+# compiles. This profile is already in the format that the compiler reads.
+go build -ipo=verify -gcflags=all=-pgoprofile=$WORK/gopath/src/profile -o prog$GOEXE m
+stderr 'm: identical binaries'
+exec ./prog$GOEXE
+stderr '^5050 15$'
+
+# Hot calls are inlined, and hot interface calls made direct, across packages.
+go build -ipo '-gcflags=all=-pgoprofile='$WORK'/gopath/src/profile -m -d=iposingle=0,ipofew=0' -o prog$GOEXE m
+stderr 'use.go:11:.*PGO devirtualizing interface call i.Next to \*?lib.Counter'
+stderr 'use.go:11:.*inlining call to lib.Counter.Next'
+stderr 'm.go:9:.*inlining call to lib.Big'
+! stderr 'm.go:10:.*inlining call to lib.Big'
+exec ./prog$GOEXE
+stderr '^5050 15$'
+
+# With -pgo=auto and several packages, only the dependencies of programs that
+# have a default.pgo are built with a profile, from copies of the packages.
+# A test then imports several copies of some packages.
+go test -ipo ./auto ./auto2
+stdout '^ok .*m/auto\t'
+go build -ipo=verify -o $WORK/bin/ ./auto ./auto2
+stderr 'm/auto: identical binaries'
+stderr 'm/auto2: identical binaries'
+
+-- profile --
+GO PREPROFILE V1
+m/use.Sum
+m/lib.Counter.Next
+4 100
+main.main
+m/lib.Big
+1 100
+-- go.mod --
+module m
+
+go 1.26
+-- m.go --
+package main
+
+import (
+	"m/lib"
+	"m/use"
+)
+
+func main() {
+	n := lib.Big(1)
+	n += lib.Big(2)
+	println(use.Sum(lib.Counter{100}), n)
+}
+-- use/use.go --
+package use
+
+import _ "m/lib"
+
+type Nexter interface{ Next(int) int }
+
+func Sum(i Nexter) int {
+	s := 0
+	for n := 1; n != 0; {
+		s += n
+		n = i.Next(n)
+	}
+	return s
+}
+-- lib/lib.go --
+package lib
+
+type Counter struct{ Max int }
+
+func (c Counter) Next(n int) int {
+	if n >= c.Max {
+		return 0
+	}
+	return n + 1
+}
+
+// Big is too big to be inlined where it isn't hot.
+func Big(x int) int {
+	a := [8]int{x, x, x, x, x, x, x, x}
+	s := 0
+	for i, v := range a {
+		if i%2 == 0 {
+			s += v
+		} else if i%3 == 0 {
+			s -= v
+		} else if i%5 == 0 {
+			s += v * 2
+		} else if v > 100 && i > 4 {
+			s ^= v / 3
+		} else if v > 50 && i > 2 {
+			s ^= v / 5
+		} else if v < -50 {
+			s -= v / 7
+		}
+	}
+	return s
+}
+-- auto/default.pgo --
+-- auto/auto.go --
+package main
+
+import (
+	"os"
+	"runtime/pprof"
+)
+
+func main() { pprof.StartCPUProfile(os.Stderr) }
+-- auto/auto_test.go --
+package main
+
+import "testing"
+
+func Test(t *testing.T) {}
+-- auto2/auto2.go --
+package main
+
+import (
+	"os"
+	"runtime/pprof"
+)
+
+func main() { pprof.StartCPUProfile(os.Stderr) }

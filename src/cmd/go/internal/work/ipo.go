@@ -227,33 +227,37 @@ func ipoReadHeader(file string) (*ipoStubHeader, error) {
 // ipoOrder returns the build actions of a program's packages, imports
 // first. It doesn't depend on the order of deps, except for the main
 // package, which is the first one.
+//
+// Like the link action, it identifies packages by import path: with
+// -pgo=auto, a test can import several copies of a package that differ
+// only in the program they were made for, and deps has one of them.
 func ipoOrder(deps []*Action) []*Action {
-	builds := make(map[*load.Package]*Action)
-	var pkgs []*load.Package
+	builds := make(map[string]*Action)
+	var paths []string
 	for _, d := range deps {
-		if d.Mode == "build" && d.ipoStage.kind == ipoStub && builds[d.Package] == nil {
-			builds[d.Package] = d
-			pkgs = append(pkgs, d.Package)
+		if d.Mode == "build" && d.ipoStage.kind == ipoStub && builds[d.Package.ImportPath] == nil {
+			builds[d.Package.ImportPath] = d
+			paths = append(paths, d.Package.ImportPath)
 		}
 	}
-	slices.SortFunc(pkgs, func(p, q *load.Package) int { return strings.Compare(p.ImportPath, q.ImportPath) })
+	slices.Sort(paths)
 
 	var order []*Action
-	seen := make(map[*load.Package]bool)
-	var visit func(p *load.Package)
-	visit = func(p *load.Package) {
-		a := builds[p]
-		if a == nil || seen[p] {
+	seen := make(map[string]bool)
+	var visit func(path string)
+	visit = func(path string) {
+		a := builds[path]
+		if a == nil || seen[path] {
 			return
 		}
-		seen[p] = true
-		for _, p1 := range p.Internal.Imports {
-			visit(p1)
+		seen[path] = true
+		for _, p := range a.Package.Internal.Imports {
+			visit(p.ImportPath)
 		}
 		order = append(order, a)
 	}
-	for _, p := range pkgs {
-		visit(p)
+	for _, path := range paths {
+		visit(path)
 	}
 	return order
 }
