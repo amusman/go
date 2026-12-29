@@ -5,7 +5,6 @@
 package types
 
 import (
-	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"fmt"
 	"strconv"
@@ -16,11 +15,10 @@ import (
 var pkgMap = make(map[string]*Pkg)
 
 type Pkg struct {
-	Path    string // string literal used in import statement, e.g. "internal/runtime/sys"
-	Name    string // package name, e.g. "sys"
-	Prefix  string // escaped path for use in symbol table
-	Syms    map[string]*Sym
-	Pathsym *obj.LSym
+	Path   string // string literal used in import statement, e.g. "internal/runtime/sys"
+	Name   string // package name, e.g. "sys"
+	Prefix string // escaped path for use in symbol table
+	Syms   map[string]*Sym
 
 	Direct bool // imported directly
 }
@@ -134,12 +132,9 @@ func InternString(b []byte) string {
 // merged compile.
 func ResetForPackage() {
 	NewPtrCacheEnabled = true
-	resetTFlags()
 	for _, pkg := range pkgMap {
-		pkg.Pathsym = nil
 		pkg.Direct = false
 	}
-	nopkg.Pathsym = nil
 	// The symbols record which descriptors were written, and define the
 	// generated hash and equality functions.
 	typepkg.Syms = make(map[string]*Sym)

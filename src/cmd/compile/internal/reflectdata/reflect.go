@@ -44,6 +44,8 @@ type state struct {
 
 	gcsymmu  sync.Mutex // protects gcsymset
 	gcsymset map[*types.Type]struct{}
+
+	pathsyms map[*types.Pkg]*obj.LSym // import path symbols; frontend only
 }
 
 // InitPackage sets up the state for p.
@@ -51,6 +53,7 @@ func InitPackage(p *ir.Package) {
 	p.TypeData = &state{
 		signatset: make(map[*types.Type]struct{}),
 		gcsymset:  make(map[*types.Type]struct{}),
+		pathsyms:  make(map[*types.Pkg]*obj.LSym),
 	}
 }
 
@@ -67,7 +70,7 @@ type typeSig struct {
 func commonSize() int { return int(rttype.Type.Size()) } // Sizeof(runtime._type{})
 
 func uncommonSize(t *types.Type) int { // Sizeof(runtime.uncommontype{})
-	if t.TFlag()&abi.TFlagUncommon == 0 {
+	if typecheck.Target.TFlag(t)&abi.TFlagUncommon == 0 {
 		return 0
 	}
 	return int(rttype.UncommonType.Size())
@@ -174,9 +177,12 @@ func imethods(t *types.Type) []*typeSig {
 	return methods
 }
 
-func dimportpath(p *types.Pkg) {
-	if p.Pathsym != nil {
-		return
+// dimportpath returns the symbol with the import path of p, and writes it if
+// necessary.
+func dimportpath(p *types.Pkg) *obj.LSym {
+	pathsyms := stateOf(typecheck.Target).pathsyms
+	if s := pathsyms[p]; s != nil {
+		return s
 	}
 
 	if p == types.LocalPkg && base.Ctxt.Pkgpath == "" {
@@ -187,7 +193,7 @@ func dimportpath(p *types.Pkg) {
 	// -- localpkg and Pkgs.Runtime. We don't want to produce import path symbols for
 	// both of them, so just produce one for localpkg.
 	if base.Ctxt.Pkgpath == "runtime" && p == ir.Pkgs.Runtime {
-		return
+		return nil
 	}
 
 	s := base.Ctxt.Lookup("type:.importpath." + p.Prefix + ".")
@@ -195,7 +201,8 @@ func dimportpath(p *types.Pkg) {
 	objw.Global(s, int32(ot), obj.DUPOK|obj.RODATA)
 	s.Set(obj.AttrContentAddressable, true)
 	s.Align = 1
-	p.Pathsym = s
+	pathsyms[p] = s
+	return s
 }
 
 func dgopkgpath(c rttype.Cursor, pkg *types.Pkg) {
@@ -205,8 +212,7 @@ func dgopkgpath(c rttype.Cursor, pkg *types.Pkg) {
 		return
 	}
 
-	dimportpath(pkg)
-	c.WritePtr(pkg.Pathsym)
+	c.WritePtr(dimportpath(pkg))
 }
 
 // dgopkgpathOff writes an offset relocation to the pkg path symbol to c.
@@ -216,8 +222,7 @@ func dgopkgpathOff(c rttype.Cursor, pkg *types.Pkg) {
 		return
 	}
 
-	dimportpath(pkg)
-	c.WriteSymPtrOff(pkg.Pathsym, false)
+	c.WriteSymPtrOff(dimportpath(pkg), false)
 }
 
 // dnameField dumps a reflect.name for a struct field.
@@ -491,7 +496,7 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 	// Use the string "*T"[1:] for "T", so that the two
 	// share storage. This is a cheap way to reduce the
 	// amount of space taken up by reflect strings.
-	if t.TFlag()&abi.TFlagExtraStar != 0 {
+	if typecheck.Target.TFlag(t)&abi.TFlagExtraStar != 0 {
 		p = "*" + p
 		if t.Sym() != nil {
 			exported = types.IsExported(t.Sym().Name)

@@ -272,7 +272,7 @@ func isFixedLoad(v *ssa.Value, sym ssa.Sym, off int64) bool {
 				case "TFlag":
 					// A noalg descriptor can be replaced by one with
 					// algorithms, changing TFlagRegularMemory.
-					return t.TFlagComputed() && !types.TypeHasNoAlg(t)
+					return v.Block.Func.Fe.Func().Target.KnowsTFlag(t) && !types.TypeHasNoAlg(t)
 				default:
 					// fmt.Println("unknown field", f.Sym.Name)
 					return false

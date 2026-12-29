@@ -17,16 +17,6 @@ const tflagComputed uint8 = 1 << 7
 
 var tflagMu sync.Mutex
 
-// tflagTypes lists the types with a computed TFlag in a merged compile.
-var tflagTypes []*Type
-
-// TFlagComputed reports whether TFlag has been computed for t.
-func (t *Type) TFlagComputed() bool {
-	tflagMu.Lock()
-	defer tflagMu.Unlock()
-	return t.tflag&tflagComputed != 0
-}
-
 // CopyTFlagFrom copies src's TFlag to t if src's TFlag has been computed.
 // The caller must ensure t and src are identical types.
 func (t *Type) CopyTFlagFrom(src *Type) {
@@ -34,7 +24,6 @@ func (t *Type) CopyTFlagFrom(src *Type) {
 	defer tflagMu.Unlock()
 	if src.tflag&tflagComputed != 0 {
 		t.tflag = src.tflag
-		noteTFlag(t)
 	}
 }
 
@@ -48,29 +37,7 @@ func (t *Type) TFlag() abi.TFlag {
 	}
 	tflag := computeTFlag(t)
 	t.tflag = uint8(tflag) | tflagComputed
-	noteTFlag(t)
 	return tflag
-}
-
-func noteTFlag(t *Type) {
-	if base.Flag.IPOMerge != "" && base.Flag.FileTable != "" {
-		tflagTypes = append(tflagTypes, t)
-	}
-}
-
-// resetTFlags makes TFlagComputed report false for all types, if the output
-// must be the same as that of separate compiles.
-//
-// The compiler generates better code if a type's TFlag is known. A merged
-// compile knows more of them, since it shares the types.
-func resetTFlags() {
-	if base.Flag.FileTable == "" {
-		return
-	}
-	for _, t := range tflagTypes {
-		t.tflag = 0
-	}
-	tflagTypes = nil
 }
 
 func computeTFlag(t *Type) abi.TFlag {

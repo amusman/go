@@ -5,6 +5,8 @@
 package ir
 
 import (
+	"internal/abi"
+
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 )
@@ -50,11 +52,28 @@ type Package struct {
 	Local *types.Pkg
 	Syms  *SymsStruct
 
+	// tflags has the types whose TFlag the frontend has asked for.
+	tflags map[*types.Type]bool
+
 	// State of other packages of the compiler.
 	Backend  any // *ssagen.state
 	TypeData any // *reflectdata.state
 	FuncSyms any // *staticdata.state
 }
+
+// TFlag returns t.TFlag() and lets p know it. Only the frontend may call it.
+func (p *Package) TFlag(t *types.Type) abi.TFlag {
+	if p.tflags == nil {
+		p.tflags = make(map[*types.Type]bool)
+	}
+	p.tflags[t] = true
+	return t.TFlag()
+}
+
+// KnowsTFlag reports whether the code generator can use t.TFlag(). It is the
+// same in every compile of p: it depends neither on the packages that are
+// compiled in the same process, nor on the order in which the workers run.
+func (p *Package) KnowsTFlag(t *types.Type) bool { return p.tflags[t] }
 
 // Linksym returns the linker symbol of n in the object file of p.
 func (p *Package) Linksym(n *Name) *obj.LSym { return n.sym.LinksymIn(p.Ctxt) }
