@@ -23,5 +23,5 @@ func (ctxt *Link) getFileIndexAndLine(xpos src.XPos) (int, int32) {
 	if !pos.IsKnown() {
 		pos = src.Pos{}
 	}
-	return pos.FileIndex(), int32(pos.RelLine())
+	return ctxt.PosTable.FileIndex(pos), int32(pos.RelLine())
 }

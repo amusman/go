@@ -126,10 +126,37 @@ func (p XPos) AtColumn1() XPos {
 // A PosTable tracks Pos -> XPos conversions and vice versa.
 // Its zero value is a ready-to-use PosTable.
 type PosTable struct {
-	baseList []*PosBase
-	indexMap map[*PosBase]int
-	nameMap  map[string]int // Maps file symbol name to index for debug information.
-	numbered []*PosBase     // The bases that have a file index.
+	shared   *posBases
+	baseList []*PosBase // the bases in shared when t was last changed
+
+	fileIndex []int32        // by base index: 1 + index in FileTable, or 0
+	nameMap   map[string]int // Maps file symbol name to index for debug information.
+}
+
+// posBases has the bases that are registered with a PosTable and the tables
+// made from it by Share.
+type posBases struct {
+	list []*PosBase
+}
+
+// Share returns a table with the same positions as t and an empty file table.
+//
+// An XPos of one table is valid in the other if it was made before the table's
+// last call to XPos. Calls to XPos of the tables must not overlap, but t.Pos
+// and t.FileIndex can be used during calls to XPos of the other table.
+func (t *PosTable) Share() PosTable {
+	t.init()
+	return PosTable{shared: t.shared, baseList: t.shared.list, nameMap: make(map[string]int)}
+}
+
+func (t *PosTable) init() {
+	if t.shared == nil {
+		t.shared = &posBases{list: []*PosBase{nil}}
+		t.baseList = t.shared.list
+	}
+	if t.nameMap == nil {
+		t.nameMap = make(map[string]int)
+	}
 }
 
 // XPos returns the corresponding XPos for the given pos,
@@ -142,61 +169,39 @@ func (t *PosTable) baseIndex(base *PosBase) int32 {
 	if base == nil {
 		return 0
 	}
+	t.init()
 
-	if i, ok := t.indexMap[base]; ok {
-		if base.fileIndex < 0 { // after ResetFiles
-			t.setFileIndex(base)
-		}
-		return int32(i)
-	}
-
-	if base.fileIndex >= 0 {
+	if base.index == 0 {
+		base.index = int32(len(t.shared.list))
+		t.shared.list = append(t.shared.list, base)
+	} else if int(base.index) >= len(t.shared.list) || t.shared.list[base.index] != base {
 		panic("PosBase already registered with a PosTable")
 	}
-
-	if t.indexMap == nil {
-		t.baseList = append(t.baseList, nil)
-		t.indexMap = make(map[*PosBase]int)
-		t.nameMap = make(map[string]int)
+	if len(t.baseList) != len(t.shared.list) {
+		t.baseList = t.shared.list
 	}
 
-	i := len(t.baseList)
-	t.indexMap[base] = i
-	t.baseList = append(t.baseList, base)
-
-	t.setFileIndex(base)
-
-	return int32(i)
-}
-
-func (t *PosTable) setFileIndex(base *PosBase) {
-	fileIndex, ok := t.nameMap[base.absFilename]
-	if !ok {
-		fileIndex = len(t.nameMap)
-		t.nameMap[base.absFilename] = fileIndex
+	i := int(base.index)
+	if i >= len(t.fileIndex) {
+		t.fileIndex = append(t.fileIndex, make([]int32, len(t.shared.list)-len(t.fileIndex))...)
 	}
-	base.fileIndex = fileIndex
-	t.numbered = append(t.numbered, base)
-}
-
-// ResetFiles makes the file table empty. Positions stay valid, but the file
-// index of one can only be used after a call to XPos with the same PosBase.
-func (t *PosTable) ResetFiles() {
-	clear(t.nameMap)
-	for _, base := range t.numbered {
-		base.fileIndex = -1
+	if t.fileIndex[i] == 0 {
+		fileIndex, ok := t.nameMap[base.absFilename]
+		if !ok {
+			fileIndex = len(t.nameMap)
+			t.nameMap[base.absFilename] = fileIndex
+		}
+		t.fileIndex[i] = int32(fileIndex) + 1
 	}
-	t.numbered = nil
+	return base.index
 }
 
 // Preload adds files to the file table of t, which must be empty.
 func (t *PosTable) Preload(files []string) {
-	if t.indexMap != nil {
+	if len(t.nameMap) != 0 {
 		panic("Preload of a PosTable that is in use")
 	}
-	t.baseList = append(t.baseList, nil)
-	t.indexMap = make(map[*PosBase]int)
-	t.nameMap = make(map[string]int)
+	t.init()
 	for _, f := range files {
 		if _, ok := t.nameMap[f]; !ok {
 			t.nameMap[f] = len(t.nameMap)
@@ -212,6 +217,23 @@ func (t *PosTable) Pos(p XPos) Pos {
 		base = t.baseList[p.index]
 	}
 	return Pos{base, p.lico}
+}
+
+// FileIndex returns the index of the file of pos in the FileTable of t. It
+// panics if the file is not in that table. If pos has no PosBase, the result
+// is -1.
+func (t *PosTable) FileIndex(pos Pos) int {
+	b := pos.base
+	if b == nil {
+		return -1
+	}
+	if int(b.index) < len(t.fileIndex) && t.fileIndex[b.index] != 0 {
+		return int(t.fileIndex[b.index]) - 1
+	}
+	if i, ok := t.nameMap[b.absFilename]; ok {
+		return i // from Preload, or registered with another PosBase
+	}
+	panic("PosBase has no file index")
 }
 
 // FileTable returns a slice of all files used to build this package.

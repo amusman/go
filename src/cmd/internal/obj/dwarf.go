@@ -284,6 +284,8 @@ func (c dwCtxt) RecordChildDieOffsets(s dwarf.Sym, vars []*dwarf.Var, offsets []
 	c.Link.DwFixups.RegisterChildDIEOffsets(ls, vars, offsets)
 }
 
+func (c dwCtxt) FileIndex(pos src.Pos) int { return c.PosTable.FileIndex(pos) }
+
 func (c dwCtxt) Logf(format string, args ...any) {
 	c.Link.Logf(format, args...)
 }

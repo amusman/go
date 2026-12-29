@@ -204,6 +204,7 @@ type Context interface {
 	RecordChildDieOffsets(s Sym, vars []*Var, offsets []int32)
 	AddString(s Sym, v string)
 	Logf(format string, args ...any)
+	FileIndex(pos src.Pos) int // index in the file table of the compilation unit
 }
 
 // AppendUleb128 appends v to b using DWARF's unsigned LEB128 encoding.
@@ -1293,8 +1294,8 @@ func PutAbstractFunc(ctxt Context, s *FnState) error {
 
 // dwarfFileIndex returns the DWARF file index value for the file associated
 // with pos.
-func dwarfFileIndex(pos src.Pos) int64 {
-	return int64(1 + pos.FileIndex())
+func dwarfFileIndex(ctxt Context, pos src.Pos) int64 {
+	return int64(1 + ctxt.FileIndex(pos))
 }
 
 // Emit DWARF attributes and child DIEs for an inlined subroutine. The
@@ -1332,7 +1333,7 @@ func putInlinedFunc(ctxt Context, s *FnState, callIdx int) error {
 	}
 
 	// Emit call file, line attrs.
-	putattr(ctxt, s.Info, abbrev, DW_FORM_data4, DW_CLS_CONSTANT, dwarfFileIndex(ic.CallPos), nil)
+	putattr(ctxt, s.Info, abbrev, DW_FORM_data4, DW_CLS_CONSTANT, dwarfFileIndex(ctxt, ic.CallPos), nil)
 	form := int(expandPseudoForm(DW_FORM_udata_pseudo))
 	putattr(ctxt, s.Info, abbrev, form, DW_CLS_CONSTANT, int64(ic.CallPos.RelLine()), nil)
 
@@ -1443,7 +1444,7 @@ func PutDefaultFunc(ctxt Context, s *FnState, isWrapper bool) error {
 	if isWrapper {
 		putattr(ctxt, s.Info, abbrev, DW_FORM_flag, DW_CLS_FLAG, int64(1), 0)
 	} else {
-		putattr(ctxt, s.Info, abbrev, DW_FORM_data4, DW_CLS_CONSTANT, dwarfFileIndex(s.StartPos), nil)
+		putattr(ctxt, s.Info, abbrev, DW_FORM_data4, DW_CLS_CONSTANT, dwarfFileIndex(ctxt, s.StartPos), nil)
 		putattr(ctxt, s.Info, abbrev, DW_FORM_udata, DW_CLS_CONSTANT, int64(s.StartPos.RelLine()), nil)
 
 		var ev int64

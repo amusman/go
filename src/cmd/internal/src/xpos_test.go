@@ -62,8 +62,8 @@ func TestConversion(t *testing.T) {
 		}
 	}
 
-	if len(tab.baseList) != 1+len(tab.indexMap) { // indexMap omits nil
-		t.Errorf("table length discrepancy: %d != 1+%d", len(tab.baseList), len(tab.indexMap))
+	if len(tab.baseList) != len(tab.fileIndex) {
+		t.Errorf("table length discrepancy: %d != %d", len(tab.baseList), len(tab.fileIndex))
 	}
 
 	const wantLen = 4
@@ -75,7 +75,7 @@ func TestConversion(t *testing.T) {
 		t.Errorf("XPos(NoPos): got %v; want %v", got, NoXPos)
 	}
 
-	if tab.baseList[0] != nil || tab.indexMap[nil] != 0 {
+	if tab.baseList[0] != nil || tab.fileIndex[0] != 0 {
 		t.Errorf("nil base not at index 0")
 	}
 }
@@ -104,5 +104,34 @@ func TestSetBase(t *testing.T) {
 	pos = tab.Pos(xpos)
 	if inl := pos.Base().InliningIndex(); inl != 2 {
 		t.Fatalf("wrong inlining index: %d", inl)
+	}
+}
+
+func TestSharePosTable(t *testing.T) {
+	a, b, c := NewFileBase("a", "a"), NewFileBase("b", "b"), NewFileBase("c", "c")
+	var t1 PosTable
+	xa := t1.XPos(MakePos(a, 1, 1))
+	t1.XPos(MakePos(b, 1, 1))
+
+	t2 := t1.Share()
+	if got := t2.Pos(xa); got != MakePos(a, 1, 1) {
+		t.Errorf("t2.Pos = %v, want a:1:1", got)
+	}
+	t2.XPos(MakePos(c, 1, 1))
+	xb := t2.XPos(MakePos(b, 1, 1))
+	if got := t1.Pos(xb); got != MakePos(b, 1, 1) {
+		t.Errorf("t1.Pos = %v, want b:1:1", got)
+	}
+	for _, test := range []struct {
+		tab  *PosTable
+		base *PosBase
+		want int
+	}{{&t1, a, 0}, {&t1, b, 1}, {&t2, c, 0}, {&t2, b, 1}} {
+		if got := test.tab.FileIndex(MakePos(test.base, 1, 1)); got != test.want {
+			t.Errorf("FileIndex(%s) = %d, want %d", test.base.Filename(), got, test.want)
+		}
+	}
+	if got := len(t1.FileTable()) + len(t2.FileTable()); got != 4 {
+		t.Errorf("%d files, want 4", got)
 	}
 }

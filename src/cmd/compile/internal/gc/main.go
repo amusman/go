@@ -209,7 +209,8 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	typecheck.Target = newPackage()
 
 	if base.Flag.FileTable != "" {
-		base.Ctxt.PosTable.Preload(readLines(base.Flag.FileTable))
+		fileTable = readLines(base.Flag.FileTable)
+		base.Ctxt.PosTable.Preload(fileTable)
 		// The size of some debug info depends on this count, which is
 		// lower in a merged compile. See resetForPackage.
 		base.Ctxt.DwTextCount = objabi.DummyDwarfFunctionCountForAssembler()

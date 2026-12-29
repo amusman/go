@@ -163,6 +163,10 @@ func (c dwctxt) AddIndirectTextRef(s dwarf.Sym, t any) {
 	dsu.AddSymRef(c.arch, tds, 0, objabi.R_DWTXTADDR_U4, 4)
 }
 
+func (c dwctxt) FileIndex(pos src.Pos) int {
+	panic("should be used only in the compiler")
+}
+
 func (c dwctxt) Logf(format string, args ...any) {
 	c.linkctxt.Logf(format, args...)
 }
