@@ -40,9 +40,15 @@ func TempAt(pos src.XPos, curfn *ir.Func, typ *types.Type) *ir.Name {
 	}
 	types.CalcSize(typ)
 
+	var pkg *types.Pkg
+	if curfn.Target != nil {
+		pkg = curfn.Target.Local // the caller may be the code generator
+	} else {
+		pkg = types.LocalPkg
+	}
 	sym := &types.Sym{
 		Name: autotmpname(len(curfn.Dcl)),
-		Pkg:  types.LocalPkg,
+		Pkg:  pkg,
 	}
 	name := curfn.NewLocal(pos, sym, typ)
 	name.SetEsc(ir.EscNever)

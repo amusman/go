@@ -1325,7 +1325,7 @@ func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closur
 
 	closureInitLSym(n, fn)
 
-	if base.Flag.GenDwarfInl > 0 {
+	if typecheck.Target.GenDwarfInl > 0 {
 		if !sym.WasInlined() {
 			if callerfn.CompiledByImport() {
 				deferInlSym(callerfn, fn, false)

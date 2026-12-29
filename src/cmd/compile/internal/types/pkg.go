@@ -5,6 +5,7 @@
 package types
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/internal/objabi"
 	"fmt"
 	"strconv"
@@ -128,14 +129,10 @@ func InternString(b []byte) string {
 	return s
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	NewPtrCacheEnabled = true
-	for _, pkg := range pkgMap {
-		pkg.Direct = false
-	}
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&LocalPkg, nil)
 	// The symbols record which descriptors were written, and define the
 	// generated hash and equality functions.
-	typepkg.Syms = make(map[string]*Sym)
+	base.PerPackage(&typepkg.Syms, func() map[string]*Sym { return make(map[string]*Sym) })
 }

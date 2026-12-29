@@ -429,7 +429,7 @@ func (cs *cstate) setupHashBisection(cands []*ir.Name) {
 	deselected := make(map[*ir.Name]bool)
 	selCount := 0
 	for _, cand := range cands {
-		if !base.MergeLocalsHash.MatchPosWithInfo(cand.Pos(), "mergelocals", nil) {
+		if !base.MergeLocalsHash.MatchPosWithInfoIn(cs.fn.Target.Ctxt, cand.Pos(), "mergelocals", nil) {
 			deselected[cand] = true
 		} else {
 			deselected[cand] = false

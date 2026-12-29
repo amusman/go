@@ -277,6 +277,14 @@ func (d *HashDebug) MatchPos(pos src.XPos, desc func() string) bool {
 	return d.matchPos(Ctxt, pos, desc)
 }
 
+// MatchPosIn is MatchPos for the code generator. The position is from ctxt.
+func (d *HashDebug) MatchPosIn(ctxt *obj.Link, pos src.XPos, desc func() string) bool {
+	if d == nil {
+		return true
+	}
+	return d.matchPos(ctxt, pos, desc)
+}
+
 func (d *HashDebug) matchPos(ctxt *obj.Link, pos src.XPos, note func() string) bool {
 	return d.matchPosWithInfo(ctxt, pos, nil, note)
 }
@@ -308,6 +316,15 @@ func (d *HashDebug) MatchPosWithInfo(pos src.XPos, info any, desc func() string)
 	}
 	// Written this way to make inlining likely.
 	return d.matchPosWithInfo(Ctxt, pos, info, desc)
+}
+
+// MatchPosWithInfoIn is MatchPosWithInfo for the code generator. The position
+// is from ctxt.
+func (d *HashDebug) MatchPosWithInfoIn(ctxt *obj.Link, pos src.XPos, info any, desc func() string) bool {
+	if d == nil {
+		return true
+	}
+	return d.matchPosWithInfo(ctxt, pos, info, desc)
 }
 
 // matchAndLog is the core matcher. It reports whether the hash matches the pattern.

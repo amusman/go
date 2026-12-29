@@ -130,19 +130,30 @@ func (s *Stub) NoteExports() {
 	s.decls, s.bodies = exported()
 }
 
-// Finish turns the local package into an imported one.
+// makeImported lets importers of the package see fn as an imported function.
+func makeImported(fn *ir.Func) {
+	if fn.Nname.Func != fn {
+		return // already done
+	}
+	fn.Nname.Func = fn.Imported()
+	fn.Nname.Defn = nil
+	fn.Nname.Opt = nil
+}
+
+// Finish turns the local package into an imported one. The functions that the
+// package compiles stay as they are.
 func (s *Stub) Finish() {
 	for fn, pri := range bodyReader {
 		if fn.OClosure != nil || ir.IsBlank(fn.Nname) {
 			continue
 		}
 		importBodyReader[fn.Sym()] = pri
-		fn.ResetToImported()
+		makeImported(fn)
 	}
 	clear(bodyReader)
 	for _, fn := range typecheck.Target.Funcs {
 		if fn.OClosure == nil {
-			fn.ResetToImported()
+			makeImported(fn)
 		}
 	}
 
@@ -152,8 +163,9 @@ func (s *Stub) Finish() {
 		}
 	}
 	for _, fn := range expandedInlines {
-		fn.Inl.Dcl = nil
-		fn.Inl.HaveDcl = false
+		if fn.Nname.Func == fn {
+			fn.Nname.Func = fn.WithoutInlDcl()
+		}
 	}
 	expandedInlines = nil
 

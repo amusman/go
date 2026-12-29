@@ -52,6 +52,10 @@ type Package struct {
 	Local *types.Pkg
 	Syms  *SymsStruct
 
+	// GenDwarfInl is base.Flag.GenDwarfInl, or 0 when all functions with
+	// inlined calls have been compiled.
+	GenDwarfInl int
+
 	// tflags has the types whose TFlag the frontend has asked for.
 	tflags map[*types.Type]bool
 

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"go/constant"
 	"internal/types/errors"
+	"sync/atomic"
+	"unsafe"
 )
 
 // Object represents an ir.Node, but without needing to import cmd/compile/internal/ir,
@@ -190,8 +192,8 @@ type Type struct {
 
 	// Cache of composite types, with this type being the element type.
 	cache struct {
-		ptr   *Type // *T, or nil
-		slice *Type // []T, or nil
+		ptr   cachedType // *T, or nil
+		slice cachedType // []T, or nil
 	}
 
 	kind  Kind  // kind of type
@@ -204,10 +206,29 @@ type Type struct {
 
 	tflag uint8
 
+	// These are for the frontend only. They are not in flags because in a
+	// merged compile the code generator reads flags at the same time.
+	deferwidth bool // width computation has been deferred and type is on deferredTypeStack
+	recur      bool // a traversal of the type is visiting t
+
 	// size of prefix of object that contains all pointers. valid if Align > 0.
 	// Note that for pointers, this is always PtrSize even if the element type
 	// is NotInHeap. See size.go:PtrDataSize for details.
 	ptrBytes int64
+}
+
+// A cachedType is a pointer to a Type that is set once. In a merged compile, the
+// frontend and the code generator use it at the same time. It isn't an
+// atomic.Pointer because Types are copied.
+type cachedType struct{ t *Type }
+
+func (c *cachedType) load() *Type {
+	return (*Type)(atomic.LoadPointer((*unsafe.Pointer)(unsafe.Pointer(&c.t))))
+}
+
+// set sets c to t. It reports false if c was set before.
+func (c *cachedType) set(t *Type) bool {
+	return atomic.CompareAndSwapPointer((*unsafe.Pointer)(unsafe.Pointer(&c.t)), nil, unsafe.Pointer(t))
 }
 
 // Registers returns the number of integer and floating-point
@@ -224,12 +245,10 @@ func (t *Type) Registers() (uint8, uint8) {
 func (*Type) CanBeAnSSAAux() {}
 
 const (
-	typeNotInHeap  = 1 << iota // type cannot be heap allocated
-	typeNoalg                  // suppress hash and eq algorithm generation
-	typeDeferwidth             // width computation has been deferred and type is on deferredTypeStack
-	typeRecur
-	typeIsShape  // represents a set of closely related types, for generics
-	typeHasShape // there is a shape somewhere in the type
+	typeNotInHeap = 1 << iota // type cannot be heap allocated
+	typeNoalg                 // suppress hash and eq algorithm generation
+	typeIsShape               // represents a set of closely related types, for generics
+	typeHasShape              // there is a shape somewhere in the type
 	// typeIsFullyInstantiated reports whether a type is fully instantiated generic type; i.e.
 	// an instantiated generic type where all type arguments are non-generic or fully instantiated generic types.
 	typeIsFullyInstantiated
@@ -240,8 +259,8 @@ const (
 
 func (t *Type) NotInHeap() bool           { return t.flags&typeNotInHeap != 0 }
 func (t *Type) Noalg() bool               { return t.flags&typeNoalg != 0 }
-func (t *Type) Deferwidth() bool          { return t.flags&typeDeferwidth != 0 }
-func (t *Type) Recur() bool               { return t.flags&typeRecur != 0 }
+func (t *Type) Deferwidth() bool          { return t.deferwidth }
+func (t *Type) Recur() bool               { return t.recur }
 func (t *Type) IsShape() bool             { return t.flags&typeIsShape != 0 }
 func (t *Type) HasShape() bool            { return t.flags&typeHasShape != 0 }
 func (t *Type) IsFullyInstantiated() bool { return t.flags&typeIsFullyInstantiated != 0 }
@@ -249,8 +268,8 @@ func (t *Type) MethodsComputed() bool     { return t.flags&typeMethodsComputed !
 
 func (t *Type) SetNotInHeap(b bool)           { t.flags.set(typeNotInHeap, b) }
 func (t *Type) SetNoalg(b bool)               { t.flags.set(typeNoalg, b) }
-func (t *Type) SetDeferwidth(b bool)          { t.flags.set(typeDeferwidth, b) }
-func (t *Type) SetRecur(b bool)               { t.flags.set(typeRecur, b) }
+func (t *Type) SetDeferwidth(b bool)          { t.deferwidth = b }
+func (t *Type) SetRecur(b bool)               { t.recur = b }
 func (t *Type) SetIsFullyInstantiated(b bool) { t.flags.set(typeIsFullyInstantiated, b) }
 func (t *Type) SetMethodsComputed(b bool)     { t.flags.set(typeMethodsComputed, b) }
 
@@ -542,7 +561,7 @@ func NewArray(elem *Type, bound int64) *Type {
 
 // NewSlice returns the slice Type with element type elem.
 func NewSlice(elem *Type) *Type {
-	if t := elem.cache.slice; t != nil {
+	if t := elem.cache.slice.load(); t != nil {
 		if t.Elem() != elem {
 			base.Fatalf("elem mismatch")
 		}
@@ -554,9 +573,11 @@ func NewSlice(elem *Type) *Type {
 
 	t := newType(TSLICE)
 	t.extra = Slice{Elem: elem}
-	elem.cache.slice = t
 	if elem.HasShape() {
 		t.SetHasShape(true)
+	}
+	if !elem.cache.slice.set(t) {
+		return elem.cache.slice.load()
 	}
 	return t
 }
@@ -631,7 +652,7 @@ func NewPtr(elem *Type) *Type {
 		base.Fatalf("NewPtr: pointer to elem Type is nil")
 	}
 
-	if t := elem.cache.ptr; t != nil {
+	if t := elem.cache.ptr.load(); t != nil {
 		if t.Elem() != elem {
 			base.Fatalf("NewPtr: elem mismatch")
 		}
@@ -646,9 +667,6 @@ func NewPtr(elem *Type) *Type {
 	t.width = int64(PtrSize)
 	t.align = uint8(PtrSize)
 	t.intRegs = 1
-	if NewPtrCacheEnabled {
-		elem.cache.ptr = t
-	}
 	if elem.HasShape() {
 		t.SetHasShape(true)
 	}
@@ -660,6 +678,9 @@ func NewPtr(elem *Type) *Type {
 	// Note: we can't check elem.NotInHeap here because it might
 	// not be set yet. See size.go:PtrDataSize.
 	t.ptrBytes = int64(PtrSize)
+	if NewPtrCacheEnabled && !elem.cache.ptr.set(t) {
+		return elem.cache.ptr.load()
+	}
 	return t
 }
 
@@ -1358,7 +1379,7 @@ func (t *Type) IsPtr() bool {
 
 // IsPtrElem reports whether t is the element of a pointer (to t).
 func (t *Type) IsPtrElem() bool {
-	return t.cache.ptr != nil
+	return t.cache.ptr.load() != nil
 }
 
 // IsUnsafePtr reports whether t is an unsafe pointer.

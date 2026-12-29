@@ -87,7 +87,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	// See bugs 31188 and 21945 (CLs 170638, 98075, 72371).
 	base.Ctxt.UseBASEntries = base.Ctxt.Headtype != objabi.Hdarwin
 
-	base.DebugSSA = ssacompile.PhaseOption
+	base.DebugSSA = func(phase, flag string, val int, valString string) string {
+		ssaDebugFlag = true
+		return ssacompile.PhaseOption(phase, flag, val, valString)
+	}
 	base.ParseFlags()
 
 	if flagGCStart := base.Debug.GCStart; flagGCStart > 0 || // explicit flags overrides environment variable disable of GC boost
@@ -259,6 +262,8 @@ func newPackage() *ir.Package {
 		Ctxt:  base.Ctxt,
 		Local: types.LocalPkg,
 		Syms:  new(ir.SymsStruct),
+
+		GenDwarfInl: base.Flag.GenDwarfInl,
 	}
 	ssagen.InitPackage(p)
 	reflectdata.InitPackage(p)
@@ -275,6 +280,19 @@ func newPackage() *ir.Package {
 // compilePackage compiles the package that was loaded into
 // typecheck.Target and writes its object file.
 func compilePackage(symABIs *ssagen.SymABIs) {
+	c := &pkgCompile{symABIs: symABIs}
+	c.frontend()
+	for c.advance() {
+		c.wait()
+	}
+	c.write()
+}
+
+// frontend does what must be done before the package can be split into
+// functions.
+func (c *pkgCompile) frontend() {
+	symABIs := c.symABIs
+
 	dwarfgen.RecordPackageName()
 
 	// Prepare for backend processing.
@@ -368,17 +386,23 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 	dumpexport()
 
 	reflectdata.WriteBasicTypes()
+	c.profile = profile
+}
 
+// advance prepares the declarations of the package for the code generator,
+// until there are functions to compile. It starts compiling them and returns
+// true, or returns false if there are no more.
+func (c *pkgCompile) advance() bool {
 	// Compile top-level declarations.
 	//
 	// There are cyclic dependencies between all of these phases, so we
 	// need to iterate all of them until we reach a fixed point.
 	base.Timer.Start("be", "compilefuncs")
-	for nextFunc, nextExtern := 0, 0; ; {
+	for {
 		reflectdata.WriteRuntimeTypes()
 
-		if nextExtern < len(typecheck.Target.Externs) {
-			switch n := typecheck.Target.Externs[nextExtern]; n.Op() {
+		if c.nextExtern < len(typecheck.Target.Externs) {
+			switch n := typecheck.Target.Externs[c.nextExtern]; n.Op() {
 			case ir.ONAME:
 				dumpGlobal(n)
 			case ir.OLITERAL:
@@ -386,22 +410,22 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 			case ir.OTYPE:
 				reflectdata.NeedRuntimeType(n.Type())
 			}
-			nextExtern++
+			c.nextExtern++
 			continue
 		}
 
-		if nextFunc < len(typecheck.Target.Funcs) {
-			enqueueFunc(typecheck.Target.Funcs[nextFunc], symABIs)
-			nextFunc++
+		if c.nextFunc < len(typecheck.Target.Funcs) {
+			c.enqueueFunc(typecheck.Target.Funcs[c.nextFunc])
+			c.nextFunc++
 			continue
 		}
 
 		// The SSA backend supports using multiple goroutines, so keep it
 		// as late as possible to maximize how much work we can batch and
 		// process concurrently.
-		if len(compilequeue) != 0 {
-			compileFunctions(profile)
-			continue
+		if len(c.queue) != 0 {
+			c.startBatch()
+			return true
 		}
 
 		// Finalize DWARF inline routine DIEs, then explicitly turn off
@@ -415,13 +439,16 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 		if base.Ctxt.DwFixups != nil {
 			base.Ctxt.DwFixups.Finalize(base.Ctxt.Pkgpath, base.Debug.DwarfInl != 0)
 			base.Ctxt.DwFixups = nil
-			base.Flag.GenDwarfInl = 0
+			typecheck.Target.GenDwarfInl = 0
 			continue // may have called reflectdata.TypeLinksym (#62156)
 		}
 
-		break
+		return false
 	}
+}
 
+// write writes the object file, after all functions have been compiled.
+func (c *pkgCompile) write() {
 	if base.Flag.Stats {
 		s := new(stats.Stats)
 		for _, fn := range typecheck.Target.Funcs {
@@ -445,7 +472,10 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 	// Write object data to disk.
 	base.Timer.Start("be", "dumpobj")
 	dumpdata()
-	mergedSymIdx.Apply(base.Ctxt)
+	if base.Flag.IPOMerge != "" {
+		mergedSymIdx.Add(base.Ctxt)
+		mergedSymIdx.Apply(base.Ctxt)
+	}
 	base.Ctxt.NumberSyms()
 	dumpobj()
 	if base.Flag.AsmHdr != "" {
@@ -454,8 +484,8 @@ func compilePackage(symABIs *ssagen.SymABIs) {
 
 	ssagen.CheckLargeStacks()
 
-	if len(compilequeue) != 0 {
-		base.Fatalf("%d uncompiled functions", len(compilequeue))
+	if len(c.queue) != 0 {
+		base.Fatalf("%d uncompiled functions", len(c.queue))
 	}
 
 	logopt.FlushLoggedOpts(base.Ctxt, base.Ctxt.Pkgpath)

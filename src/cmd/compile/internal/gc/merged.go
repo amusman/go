@@ -14,13 +14,9 @@ import (
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/noder"
-	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/ssagen"
-	"cmd/compile/internal/staticdata"
-	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
 )
@@ -31,8 +27,36 @@ var fileTable []string
 // mergedStub is the package that a merged compile is compiling.
 var mergedStub *noder.Stub
 
-// mergedSymIdx has the symbol indexes of the packages compiled so far.
+// mergedSymIdx has the symbol indexes of the packages written so far.
 var mergedSymIdx = make(obj.SymIdxTable)
+
+// A pendingPkg is a package whose functions are being compiled while the
+// frontend works on other packages.
+type pendingPkg struct {
+	compile *pkgCompile
+	nodes   int         // size of the functions
+	stub    *noder.Stub // to call Finish on after the package is written, or nil
+
+	// What the frontend needs to go on with the package.
+	ctxt  *obj.Link
+	vars  base.PkgVars
+	flags pkgFlags
+}
+
+// ssaDebugFlag is whether there is a -d=ssa/... flag.
+var ssaDebugFlag bool
+
+// backendPrintsPos reports whether there is a debugging flag that lets the code
+// generator print positions. It uses base.Ctxt for that, so the frontend must
+// not work on another package.
+func backendPrintsPos() bool {
+	return ssaDebugFlag || base.Flag.LowerM != 0 || base.Debug.Append != 0 || base.Debug.Defer != 0 ||
+		base.Debug.Nil != 0 || base.Debug.TypeAssert != 0 || base.Debug.MergeLocalsTrace != 0
+}
+
+// maxPendingNodes limits the memory that pending packages need. A fixed limit
+// makes the order in which the frontend does things independent of timing.
+const maxPendingNodes = 500_000
 
 // compileMerged compiles all packages listed in -ipomerge. Each line of
 // that file has the names of an archive with a stub and of the object file
@@ -40,7 +64,11 @@ var mergedSymIdx = make(obj.SymIdxTable)
 //
 // The packages share types and declarations. Everything that ends up in an
 // object file belongs to one package: its linker symbols, inlining tree,
-// and counters used in symbol names.
+// and counters used in symbol names. See [ir.Package] and [base.PerPackage].
+//
+// While the code generator compiles the functions of a package, the frontend
+// starts with the next ones. When there is enough work for the code
+// generator, it finishes the oldest package.
 func compileMerged() {
 	type job struct {
 		stub *noder.Stub
@@ -61,33 +89,53 @@ func compileMerged() {
 	}
 	noder.Prepare(stubs)
 
-	flag, debug, optimize := base.Flag, base.Debug, base.Ctxt.Flag_optimize
+	var pending []*pendingPkg
+	pendingNodes := 0
+	finishOldest := func() {
+		p := pending[0]
+		pending = pending[1:]
+		pendingNodes -= p.nodes
+		p.finish()
+	}
+
+	// Comparing with separate compiles needs one package at a time, since the
+	// export data has what is known after the package was compiled.
+	overlap := base.Flag.LowerC > 1 && base.Flag.FileTable == "" && !backendPrintsPos()
+
+	flags := currentFlags()
 	for _, j := range jobs {
 		s := j.stub
 		mergedStub = s
 
-		// Flags that differ between packages.
-		base.Flag, base.Debug, base.Ctxt.Flag_optimize = flag, debug, optimize
-		base.Flag.Std = s.Std
-		base.Flag.Complete = s.Complete
-		base.Flag.CompilingRuntime = s.CompilingRuntime
+		f := flags
+		f.Std = s.Std
+		f.Complete = s.Complete
+		f.CompilingRuntime = s.CompilingRuntime
 		if s.CompilingRuntime { // see base.ParseFlags
-			base.Flag.N = 0
-			base.Ctxt.Flag_optimize = true
-			base.Debug.Checkptr = 0
-			base.Debug.Libfuzzer = 0
+			f.N = 0
+			f.Optimize = true
+			f.Checkptr = 0
+			f.Libfuzzer = 0
 		}
 		if objabi.LookupPkgSpecial(s.PkgPath).NoInstrument {
-			base.Flag.Race = false
-			base.Flag.MSan = false
-			base.Flag.ASan = false
+			f.Race = false
+			f.MSan = false
+			f.ASan = false
 		}
-		base.Flag.Cfg.Instrumenting = base.Flag.Race || base.Flag.MSan || base.Flag.ASan
-		base.Flag.Lang = s.Lang
-		base.Flag.BuildID = s.BuildID
-		base.Flag.Cfg.Embed.Patterns = s.EmbedPatterns
-		base.Flag.Cfg.Embed.Files = s.EmbedFiles
-		base.Flag.LinkObj = j.out
+		f.Instrumenting = f.Race || f.MSan || f.ASan
+		f.Lang = s.Lang
+		f.BuildID = s.BuildID
+		f.LinkObj = j.out
+		f.EmbedPatterns = s.EmbedPatterns
+		f.EmbedFiles = s.EmbedFiles
+
+		// The code generator reads some flags too.
+		if f.codegenFlags != currentFlags().codegenFlags {
+			for len(pending) > 0 {
+				finishOldest()
+			}
+		}
+		f.set()
 
 		resetForPackage(s.PkgPath)
 		types.ParseLangFlag()
@@ -97,11 +145,128 @@ func compileMerged() {
 			symABIs.ParseSymABIs(s.PkgPath+" symabis", s.SymABIs)
 		}
 		s.Load()
-		compilePackage(symABIs)
+
+		c := &pkgCompile{symABIs: symABIs}
+		if overlap {
+			c.beforeBatch = s.Finish
+		}
+		c.frontend()
+		if !c.advance() && overlap {
+			s.Finish()
+		}
 		base.ExitIfErrors()
-		s.Finish()
+
+		p := &pendingPkg{compile: c, ctxt: base.Ctxt, vars: base.SavePkgVars(), flags: f}
+		if !overlap {
+			p.stub = s
+		}
+		for _, fn := range typecheck.Target.Funcs {
+			p.nodes += int(fn.NumPreWalkNodes)
+		}
+		pending = append(pending, p)
+		pendingNodes += p.nodes
+		for len(pending) > 0 && (!overlap || pendingNodes > maxPendingNodes) {
+			finishOldest()
+		}
+	}
+	for len(pending) > 0 {
+		finishOldest()
 	}
 }
+
+// finish waits until the functions of p are compiled and writes its object
+// file.
+func (p *pendingPkg) finish() {
+	c := p.compile
+	c.wait()
+
+	base.Ctxt = p.ctxt
+	base.Flag.LowerP = &p.ctxt.Pkgpath
+	p.vars.Restore()
+	p.flags.set()
+	for c.advance() {
+		c.wait()
+	}
+	c.write()
+	base.ExitIfErrors()
+	if p.stub != nil {
+		p.stub.Finish()
+	}
+
+	// Other packages can still refer to the functions, for example from an
+	// ir.Name in an inlined body. Release what they hold.
+	for _, fn := range typecheck.Target.Funcs {
+		*fn = ir.Func{}
+	}
+	*typecheck.Target = ir.Package{}
+	written = append(written, base.Ctxt)
+}
+
+// pkgFlags has the flags that differ between packages.
+type pkgFlags struct {
+	Std, Complete          bool
+	Lang, BuildID, LinkObj string
+	EmbedPatterns          map[string][]string
+	EmbedFiles             map[string]string
+	codegenFlags
+}
+
+// codegenFlags has those that the code generator uses.
+type codegenFlags struct {
+	N                   base.CountFlag
+	Optimize            bool
+	CompilingRuntime    bool
+	Race, MSan, ASan    bool
+	Instrumenting       bool
+	Checkptr, Libfuzzer int
+}
+
+func currentFlags() pkgFlags {
+	return pkgFlags{
+		Std:      base.Flag.Std,
+		Complete: base.Flag.Complete,
+		Lang:     base.Flag.Lang,
+		BuildID:  base.Flag.BuildID,
+		LinkObj:  base.Flag.LinkObj,
+		codegenFlags: codegenFlags{
+			N:                base.Flag.N,
+			Optimize:         base.Ctxt.Flag_optimize,
+			CompilingRuntime: base.Flag.CompilingRuntime,
+			Race:             base.Flag.Race,
+			MSan:             base.Flag.MSan,
+			ASan:             base.Flag.ASan,
+			Instrumenting:    base.Flag.Cfg.Instrumenting,
+			Checkptr:         base.Debug.Checkptr,
+			Libfuzzer:        base.Debug.Libfuzzer,
+		},
+	}
+}
+
+func (f *pkgFlags) set() {
+	base.Flag.Std = f.Std
+	base.Flag.Complete = f.Complete
+	base.Flag.Lang = f.Lang
+	base.Flag.BuildID = f.BuildID
+	base.Flag.LinkObj = f.LinkObj
+	base.Flag.Cfg.Embed.Patterns = f.EmbedPatterns
+	base.Flag.Cfg.Embed.Files = f.EmbedFiles
+	if f.codegenFlags == currentFlags().codegenFlags {
+		return // the code generator may be running
+	}
+	base.Flag.N = f.N
+	base.Ctxt.Flag_optimize = f.Optimize
+	base.Flag.CompilingRuntime = f.CompilingRuntime
+	base.Flag.Race = f.Race
+	base.Flag.MSan = f.MSan
+	base.Flag.ASan = f.ASan
+	base.Flag.Cfg.Instrumenting = f.Instrumenting
+	base.Debug.Checkptr = f.Checkptr
+	base.Debug.Libfuzzer = f.Libfuzzer
+}
+
+// written has the contexts of the packages that were written. The last one is
+// needed to make the next one.
+var written []*obj.Link
 
 // resetForPackage resets the state that belongs to one package.
 func resetForPackage(path string) {
@@ -142,19 +307,21 @@ func resetForPackage(path string) {
 	base.Flag.LowerP = &ctxt.Pkgpath
 	ssagen.Arch.LinkArch.Init(ctxt)
 
-	types.ResetForPackage()
+	for _, c := range written {
+		*c = obj.Link{}
+	}
+	written = nil
+
+	base.ResetPkgVars()
+	for _, pkg := range types.PkgMap() {
+		pkg.Direct = false
+	}
 	types.LocalPkg = types.NewPkg(path, "")
 	typecheck.Target = newPackage()
 
 	recordFlags()
 
 	inline.ResetForPackage()
-	ir.ResetForPackage()
-	reflectdata.ResetForPackage()
-	ssagen.ResetForPackage()
-	staticdata.ResetForPackage()
-	staticinit.ResetForPackage()
-	walk.ResetForPackage()
 }
 
 // readLines returns the lines of a file.

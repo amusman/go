@@ -6,7 +6,12 @@
 
 package typecheck
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+)
 
 // Target is the package being compiled.
 var Target *ir.Package
+
+func init() { base.PerPackage(&Target, nil) }

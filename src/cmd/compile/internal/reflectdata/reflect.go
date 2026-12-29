@@ -40,7 +40,7 @@ type state struct {
 	// Tracking which types need runtime type descriptor
 	signatset map[*types.Type]struct{}
 	// Queue of types wait to be generated runtime type descriptor
-	signatslice []typeAndStr
+	signatslice []*types.Type
 
 	gcsymmu  sync.Mutex // protects gcsymset
 	gcsymset map[*types.Type]struct{}
@@ -457,7 +457,7 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 	var sptr *obj.LSym
 	// The pointer type may only be known because of another package in a
 	// merged compile.
-	if !t.IsPtr() || t.IsPtrElem() && base.Flag.FileTable == "" {
+	if !t.IsPtr() || t.IsPtrElem() && base.Flag.FileTable == "" && base.Flag.IPOMerge == "" {
 		tptr := types.NewPtr(t)
 		if t.Sym() != nil || methods(tptr) != nil {
 			sptrWeak = false
@@ -600,6 +600,9 @@ func TypePtrAt(curfunc *ir.Func, pos src.XPos, t *types.Type) *ir.AddrExpr {
 	return typecheck.LinksymAddr(curfunc, pos, TypeLinksym(t), types.Types[types.TUINT8])
 }
 
+// itabs has the names of the itabs that the package has written.
+var itabs = make(map[string]bool)
+
 // ITabLsym returns the LSym representing the itab for concrete type typ implementing
 // interface iface. A dummy tab will be created in the unusual case where typ doesn't
 // implement iface. Normally, this wouldn't happen, because the typechecker would
@@ -612,14 +615,15 @@ func ITabLsym(typ, iface *types.Type) *obj.LSym {
 }
 
 func itabLsym(typ, iface *types.Type, allowNonImplement bool) *obj.LSym {
-	s, existed := ir.Pkgs.Itab.LookupOK(typ.LinkString() + "," + iface.LinkString())
-	lsym := s.Linksym()
+	name := typ.LinkString() + "," + iface.LinkString()
+	lsym := ir.Pkgs.Itab.Lookup(name).Linksym()
 	if lsym.Extra == nil {
 		ii := lsym.NewItabInfo()
 		ii.Type = typ
 	}
 
-	if !existed {
+	if !itabs[name] {
+		itabs[name] = true
 		writeITab(lsym, typ, iface, allowNonImplement)
 	}
 	return lsym
@@ -1047,7 +1051,7 @@ func (st *state) needRuntimeType(t *types.Type) {
 	defer st.signatmu.Unlock()
 	if _, ok := st.signatset[t]; !ok {
 		st.signatset[t] = struct{}{}
-		st.signatslice = append(st.signatslice, typeAndStr{t: t, short: types.TypeSymName(t), regular: t.String()})
+		st.signatslice = append(st.signatslice, t)
 	}
 }
 
@@ -1056,8 +1060,8 @@ func (st *state) needRuntimeType(t *types.Type) {
 // we can recursively index the symbols WriteRuntimeTypes numbers using the
 // recursive writeType function.
 func ForEachRuntimeType(fn func(*types.Type)) {
-	for _, ts := range stateOf(typecheck.Target).signatslice {
-		fn(ts.t)
+	for _, t := range stateOf(typecheck.Target).signatslice {
+		fn(t)
 	}
 }
 
@@ -1066,7 +1070,12 @@ func WriteRuntimeTypes() {
 	// entries to signatslice while it is being processed.
 	st := stateOf(typecheck.Target)
 	for len(st.signatslice) > 0 {
-		signats := st.signatslice
+		// The strings depend on types.LocalPkg, which the code generator
+		// can't use.
+		signats := make([]typeAndStr, len(st.signatslice))
+		for i, t := range st.signatslice {
+			signats[i] = typeAndStr{t: t, short: types.TypeSymName(t), regular: t.String()}
+		}
 		// Sort for reproducible builds.
 		slices.SortFunc(signats, typesStrCmp)
 		for _, ts := range signats {
@@ -1573,12 +1582,11 @@ func MarkUsedIfaceMethod(curfunc *ir.Func, n *ir.CallExpr) {
 	})
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	ir.Pkgs.Itab.Syms = make(map[string]*types.Sym) // itabLsym writes new symbols only
-	dnameCount = 0
-	memhashvarlen = nil
-	memequalvarlen = nil
-	ZeroSize = 0
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&itabs, func() map[string]bool { return make(map[string]bool) })
+	base.PerPackage(&dnameCount, nil)
+	base.PerPackage(&memhashvarlen, nil)
+	base.PerPackage(&memequalvarlen, nil)
+	base.PerPackage(&ZeroSize, nil)
 }

@@ -912,7 +912,7 @@ func (f *Func) UseFMA(v *Value) bool {
 	if base.FmaHash == nil {
 		return true
 	}
-	return base.FmaHash.MatchPos(v.Pos, nil)
+	return base.FmaHash.MatchPosIn(f.Fe.Func().Target.Ctxt, v.Pos, nil)
 }
 
 // NewLocal returns a new anonymous local variable of the given type.

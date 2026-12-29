@@ -109,7 +109,9 @@ func InitConfig(config *ssa.Config) {
 	_ = types.NewPtr(types.ErrorType)                                       // *error
 	_ = types.NewPtr(reflectdata.MapType())                                 // *internal/runtime/maps.Map
 	_ = types.NewPtr(deferstruct())                                         // *runtime._defer
-	types.NewPtrCacheEnabled = false
+	if base.Flag.IPOMerge == "" {                                           // several packages at a time share the types
+		types.NewPtrCacheEnabled = false
+	}
 
 	config.Race = base.Flag.Race
 	if len(ssaCaches) != base.Flag.LowerC {
@@ -1174,7 +1176,7 @@ func (s *state) Warnl(pos src.XPos, msg string, args ...any) { s.f.Warnl(pos, ms
 func (s *state) Debug_checknil() bool                        { return s.f.Frontend().Debug_checknil() }
 
 func ssaMarker(name string) *ir.Name {
-	return ir.NewNameAt(base.Pos, &types.Sym{Name: name}, nil)
+	return ir.NewNameAt(src.NoXPos, &types.Sym{Name: name}, nil)
 }
 
 var (
@@ -2979,7 +2981,7 @@ func (s *state) conv(n ir.Node, v *ssa.Value, ft, tt *types.Type) *ssa.Value {
 		conv, ok := fpConvOpToSSA[twoTypes{cft, ctt}]
 		// there's a change to a conversion-op table, this restores the old behavior if ConvertHash is false.
 		// use salted hash to distinguish unsigned convert at a Pos from signed convert at a Pos
-		if ctt == types.TUINT32 && ft.IsFloat() && !base.ConvertHash.MatchPosWithInfo(n.Pos(), "U", nil) {
+		if ctt == types.TUINT32 && ft.IsFloat() && !base.ConvertHash.MatchPosWithInfoIn(s.curfn.Target.Ctxt, n.Pos(), "U", nil) {
 			// revert to old behavior
 			conv.op1 = ssaop.OpCvt64Fto64
 			if cft == types.TFLOAT32 {
@@ -3868,7 +3870,7 @@ func (s *state) getBackingStoreInfo(n ir.Node) *backingStoreInfo {
 	if base.Flag.N != 0 {
 		return nil
 	}
-	if !base.VariableMakeHash.MatchPos(n.Pos(), nil) {
+	if !base.VariableMakeHash.MatchPosIn(s.curfn.Target.Ctxt, n.Pos(), nil) {
 		return nil
 	}
 	i := s.backingStores[n]
@@ -6300,7 +6302,7 @@ func (s *state) floatToUint(cvttab *f2uCvtTab, n ir.Node, x *ssa.Value, ft, tt *
 
 	var bThen, bZero *ssa.Block
 	// use salted hash to distinguish unsigned convert at a Pos from signed convert at a Pos
-	newConversion := base.ConvertHash.MatchPosWithInfo(n.Pos(), "U", nil)
+	newConversion := base.ConvertHash.MatchPosWithInfoIn(s.curfn.Target.Ctxt, n.Pos(), "U", nil)
 	if newConversion {
 		bZero = s.f.NewBlock(block.BlockPlain)
 		bThen = s.f.NewBlock(block.BlockIf)
@@ -8167,6 +8169,7 @@ func (e *ssafn) Log() bool {
 
 // Fatalf reports a compiler error and exits.
 func (e *ssafn) Fatalf(pos src.XPos, msg string, args ...any) {
+	base.Ctxt = e.curfn.Target.Ctxt // for the position; the compiler exits
 	base.Pos = pos
 	nargs := append([]any{ir.FuncName(e.curfn)}, args...)
 	base.Fatalf("'%s': "+msg, nargs...)

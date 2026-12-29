@@ -238,7 +238,9 @@ func typecheck1(curfunc *ir.Func, n ir.Node, top int) ir.Node {
 				n.SetType(nil)
 				return n
 			}
-			n.SetUsed(true)
+			if n.Class != ir.PFUNC && n.Class != ir.PEXTERN { // packages share these
+				n.SetUsed(true)
+			}
 		}
 		return n
 

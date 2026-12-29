@@ -81,7 +81,7 @@ func TestCopyTFlagFrom(t *testing.T) {
 	if dst.MethodsComputed() {
 		t.Fatal("CopyTFlagFrom copied method-set state")
 	}
-	if !dst.TFlagComputed() {
+	if dst.tflag&tflagComputed == 0 {
 		t.Fatal("CopyTFlagFrom did not make TFlag available")
 	}
 	if got, want := dst.TFlag(), src.TFlag(); got != want {

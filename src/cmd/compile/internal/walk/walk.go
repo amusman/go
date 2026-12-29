@@ -524,10 +524,9 @@ func (w *walkState) analyzePreWalk(fn *ir.Func) {
 	fn.NumPreWalkNodes = numNodes
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	typeAssertGen = 0
-	interfaceSwitchGen = 0
-	scase = nil // its fields are unexported names of the local package
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&typeAssertGen, nil)
+	base.PerPackage(&interfaceSwitchGen, nil)
+	base.PerPackage(&scase, nil) // its fields are unexported names of the local package
 }

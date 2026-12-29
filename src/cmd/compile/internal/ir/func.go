@@ -263,6 +263,7 @@ const (
 	funcOpenCodedDeferDisallowed             // can't do open-coded defers
 	funcClosureResultsLost                   // closure is called indirectly and we lost track of its results; used by escape analysis
 	funcPackageInit                          // compiler emitted .init func for package
+	funcPgoHot                               // hot according to the profile, or has a hot call that was inlined
 	funcCompiledByImport                     // generic instantiation compiled by an import
 )
 
@@ -271,6 +272,7 @@ type SymAndPos struct {
 	Pos src.XPos  // line of call
 }
 
+func (f *Func) PgoHot() bool                   { return f.flags&funcPgoHot != 0 }
 func (f *Func) Dupok() bool                    { return f.flags&funcDupok != 0 }
 func (f *Func) Wrapper() bool                  { return f.flags&funcWrapper != 0 }
 func (f *Func) ABIWrapper() bool               { return f.flags&funcABIWrapper != 0 }
@@ -298,6 +300,7 @@ func (f *Func) Outermost() *Func {
 	return f
 }
 
+func (f *Func) SetPgoHot(b bool)                   { f.flags.set(funcPgoHot, b) }
 func (f *Func) SetDupok(b bool)                    { f.flags.set(funcDupok, b) }
 func (f *Func) SetWrapper(b bool)                  { f.flags.set(funcWrapper, b) }
 func (f *Func) SetABIWrapper(b bool)               { f.flags.set(funcABIWrapper, b) }
@@ -745,38 +748,47 @@ func ContainsClosure(f, c *Func) bool {
 	return false
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	globClosgen = 0
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&globClosgen, nil)
+	base.PerPackage(&Syms, nil)
 }
 
-// ResetToImported leaves f with what the compiler knows about an imported
-// function, for a merged compile.
-func (f *Func) ResetToImported() {
-	old := *f
-	*f = Func{
-		Nname:      old.Nname,
-		Pragma:     old.Pragma,
-		ABI:        old.ABI,
-		WasmImport: old.WasmImport,
-		WasmExport: old.WasmExport,
+// Imported returns the function that importers of the package see in place of
+// f, for a merged compile. The code generator can still be working on f, so
+// this leaves f alone.
+func (f *Func) Imported() *Func {
+	n := &Func{
+		Nname:      f.Nname,
+		Pragma:     f.Pragma,
+		ABI:        f.ABI,
+		WasmImport: f.WasmImport,
+		WasmExport: f.WasmExport,
 	}
-	f.pos = old.pos
-	f.op = old.op
-	f.SetTypecheck(1)
-	f.SetDupok(old.Dupok())
-	f.SetWrapper(old.Wrapper())
-	if old.Inl != nil {
-		f.Inl = &Inline{
-			Cost:            old.Inl.Cost,
-			Properties:      old.Inl.Properties,
-			CanDelayResults: old.Inl.CanDelayResults,
+	n.pos = f.pos
+	n.op = f.op
+	n.SetTypecheck(1)
+	n.SetDupok(f.Dupok())
+	n.SetWrapper(f.Wrapper())
+	if f.Inl != nil {
+		n.Inl = &Inline{
+			Cost:            f.Inl.Cost,
+			Properties:      f.Inl.Properties,
+			CanDelayResults: f.Inl.CanDelayResults,
 		}
 	}
-	if old.Stats != nil {
-		f.Stats = new(stats.Stats)
+	if f.Stats != nil {
+		n.Stats = new(stats.Stats)
 	}
-	f.Nname.Defn = nil
-	f.Nname.Opt = nil
+	return n
+}
+
+// WithoutInlDcl returns a copy of f without the declarations in f.Inl, which
+// belong to one package. The debug info of that package still needs f.
+func (f *Func) WithoutInlDcl() *Func {
+	n, inl := *f, *f.Inl
+	inl.Dcl = nil
+	inl.HaveDcl = false
+	n.Inl = &inl
+	return &n
 }

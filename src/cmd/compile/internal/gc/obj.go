@@ -45,7 +45,6 @@ const (
 func dumpexport() {
 	if mergedStub != nil {
 		mergedStub.NoteExports()
-		mergedSymIdx.Add(base.Ctxt)
 		return
 	}
 	if base.Flag.LinkObj == "" {

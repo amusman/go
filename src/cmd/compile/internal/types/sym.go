@@ -40,7 +40,8 @@ type Sym struct {
 	// mdempsky@ as a reviewer for any CLs involving Sym.Def.
 	Def Object
 
-	flags bitset8
+	flags  bitset8
+	isFunc bool // function symbol; not in flags because the code generator reads it
 }
 
 const (
@@ -48,20 +49,26 @@ const (
 	symUniq
 	symSiggen // type symbol has been generated
 	symAsm    // on asmlist, for writing to -asmhdr
-	symFunc   // function symbol
 )
 
 func (sym *Sym) OnExportList() bool { return sym.flags&symOnExportList != 0 }
 func (sym *Sym) Uniq() bool         { return sym.flags&symUniq != 0 }
 func (sym *Sym) Siggen() bool       { return sym.flags&symSiggen != 0 }
 func (sym *Sym) Asm() bool          { return sym.flags&symAsm != 0 }
-func (sym *Sym) Func() bool         { return sym.flags&symFunc != 0 }
+func (sym *Sym) Func() bool         { return sym.isFunc }
 
 func (sym *Sym) SetOnExportList(b bool) { sym.flags.set(symOnExportList, b) }
 func (sym *Sym) SetUniq(b bool)         { sym.flags.set(symUniq, b) }
 func (sym *Sym) SetSiggen(b bool)       { sym.flags.set(symSiggen, b) }
 func (sym *Sym) SetAsm(b bool)          { sym.flags.set(symAsm, b) }
-func (sym *Sym) SetFunc(b bool)         { sym.flags.set(symFunc, b) }
+
+// SetFunc doesn't write the flag again if it is set, because the code generator
+// may be reading it for another package of a merged compile.
+func (sym *Sym) SetFunc(b bool) {
+	if sym.isFunc != b {
+		sym.isFunc = b
+	}
+}
 
 func (sym *Sym) IsBlank() bool {
 	return sym != nil && sym.Name == "_"

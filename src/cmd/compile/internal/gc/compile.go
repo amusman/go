@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"cmd/compile/internal/base"
+	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/liveness"
 	"cmd/compile/internal/objw"
@@ -27,11 +28,19 @@ import (
 
 // "Portable" code generation.
 
-var (
-	compilequeue []*ir.Func // functions waiting to be compiled
-)
+// A pkgCompile compiles the package typecheck.Target.
+type pkgCompile struct {
+	symABIs *ssagen.SymABIs
+	profile *pgoir.Profile
 
-func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
+	nextFunc, nextExtern int        // progress in typecheck.Target
+	queue                []*ir.Func // functions waiting to be compiled
+	running              *batch     // functions being compiled, or nil
+
+	beforeBatch func() // if not nil, called before the first batch
+}
+
+func (c *pkgCompile) enqueueFunc(fn *ir.Func) {
 	fn.Target = typecheck.Target
 	if ir.FuncName(fn) == "_" {
 		// Skip compiling blank functions.
@@ -48,7 +57,7 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 	}
 
 	if len(fn.Body) == 0 {
-		if needsIntrinsicBody(fn, symABIs) {
+		if needsIntrinsicBody(fn, c.symABIs) {
 			// Generate the function body for a bodyless intrinsic, in case it
 			// is used in a non-call context (e.g. as a function pointer).
 			// We skip functions defined in assembly, or has a linkname (which
@@ -81,7 +90,7 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 		next := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
 
-		prepareFunc(next)
+		c.prepareFunc(next)
 		todo = append(todo, next.Closures...)
 	}
 
@@ -89,9 +98,9 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 		return
 	}
 
-	// Enqueue just fn itself. compileFunctions will handle
+	// Enqueue just fn itself. startBatch will handle
 	// scheduling compilation of its closures after it's done.
-	compilequeue = append(compilequeue, fn)
+	c.queue = append(c.queue, fn)
 }
 
 func needsIntrinsicBody(fn *ir.Func, symABIs *ssagen.SymABIs) bool {
@@ -100,8 +109,9 @@ func needsIntrinsicBody(fn *ir.Func, symABIs *ssagen.SymABIs) bool {
 
 // prepareFunc handles any remaining frontend compilation tasks that
 // aren't yet safe to perform concurrently.
-func prepareFunc(fn *ir.Func) {
+func (c *pkgCompile) prepareFunc(fn *ir.Func) {
 	fn.Target = typecheck.Target
+	fn.SetPgoHot(inline.IsPgoHotFunc(fn, c.profile) || inline.HasPgoHotInline(fn))
 
 	// Set up the function's LSym early to avoid data races with the assemblers.
 	// Do this before walk, as walk needs the LSym to set attributes/relocations
@@ -132,72 +142,123 @@ func prepareFunc(fn *ir.Func) {
 	base.Ctxt.DwTextCount++
 }
 
-// compileFunctions compiles all functions in compilequeue.
-// It fans out nBackendWorkers to do the work
-// and waits for them to complete.
-func compileFunctions(profile *pgoir.Profile) {
+// A batch is a list of functions of one package to generate code for.
+type batch struct {
+	ctxt    *obj.Link
+	queue   []*ir.Func // the next function is the last one
+	running int        // functions that workers are compiling
+	done    chan bool  // closed when all functions are compiled
+}
+
+// backend has the workers that generate code.
+var backend struct {
+	mu      sync.Mutex
+	work    sync.Cond
+	started bool
+	batches []*batch // the batches with functions in their queue, oldest first
+}
+
+// startBatch lets the workers compile the functions in c.queue.
+func (c *pkgCompile) startBatch() {
+	if c.beforeBatch != nil {
+		c.beforeBatch()
+		c.beforeBatch = nil
+	}
+
+	queue := c.queue
+	c.queue = nil
 	if race.Enabled {
 		// Randomize compilation order to try to shake out races.
-		tmp := make([]*ir.Func, len(compilequeue))
-		perm := rand.Perm(len(compilequeue))
+		tmp := make([]*ir.Func, len(queue))
+		perm := rand.Perm(len(queue))
 		for i, v := range perm {
-			tmp[v] = compilequeue[i]
+			tmp[v] = queue[i]
 		}
-		copy(compilequeue, tmp)
+		copy(queue, tmp)
 	} else {
 		// Compile the longest functions first,
 		// since they're most likely to be the slowest.
 		// This helps avoid stragglers.
 		// Since we remove from the end of the slice queue,
 		// that means shortest to longest.
-		slices.SortFunc(compilequeue, func(a, b *ir.Func) int {
+		slices.SortFunc(queue, func(a, b *ir.Func) int {
 			return cmp.Compare(a.NumPreWalkNodes, b.NumPreWalkNodes)
 		})
 	}
 
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	mu.Lock()
-
-	for workerId := range base.Flag.LowerC {
-		wg.Go(func() {
-			var closures []*ir.Func
-			for {
-				mu.Lock()
-				compilequeue = append(compilequeue, closures...)
-				remaining := len(compilequeue)
-				if remaining == 0 {
-					mu.Unlock()
-					return
-				}
-				fn := compilequeue[len(compilequeue)-1]
-				compilequeue = compilequeue[:len(compilequeue)-1]
-				mu.Unlock()
-				ssagen.Compile(ssacompile.Compiler{}, fn, workerId, profile)
-				closures = fn.Closures
-
-				// Free IR data that is no longer needed once machine code has been generated.
-				fn.Body = nil
-				fn.Dcl = nil
-				fn.ClosureVars = nil
-				// We need to retain debug info for inlined functions because it is used to build
-				// DWARF for the functions that this function was inlined into.
-				if !fn.LSym.WasInlined() {
-					fn.DebugInfo = nil
-				}
-			}
-		})
+	b := &batch{ctxt: base.Ctxt, queue: queue, done: make(chan bool)}
+	b.ctxt.InParallel = true
+	c.running = b
+	if base.Flag.IPOMerge == "" {
+		types.CalcSizeDisabled = true // not safe to calculate sizes concurrently
 	}
 
-	types.CalcSizeDisabled = true // not safe to calculate sizes concurrently
-	base.Ctxt.InParallel = true
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if !backend.started {
+		backend.started = true
+		backend.work.L = &backend.mu
+		for id := range base.Flag.LowerC {
+			go backendWorker(id)
+		}
+	}
+	backend.batches = append(backend.batches, b)
+	backend.work.Broadcast()
+}
 
-	mu.Unlock()
-	wg.Wait()
-	compilequeue = nil
-
-	base.Ctxt.InParallel = false
+// wait waits until the batch started last is compiled.
+func (c *pkgCompile) wait() {
+	if c.running == nil {
+		return
+	}
+	<-c.running.done
+	c.running.ctxt.InParallel = false
+	c.running = nil
 	types.CalcSizeDisabled = false
 
 	ssacompile.PostCompile()
+}
+
+func backendWorker(id int) {
+	backend.mu.Lock()
+	for {
+		for len(backend.batches) == 0 {
+			backend.work.Wait()
+		}
+		// Older batches come first. The frontend waits for them.
+		b := backend.batches[0]
+		fn := b.queue[len(b.queue)-1]
+		b.queue = b.queue[:len(b.queue)-1]
+		if len(b.queue) == 0 {
+			backend.batches = slices.Delete(backend.batches, 0, 1)
+		}
+		b.running++
+		backend.mu.Unlock()
+
+		ssagen.Compile(ssacompile.Compiler{}, fn, id)
+		closures := fn.Closures
+
+		// Free IR data that is no longer needed once machine code has been generated.
+		fn.Body = nil
+		fn.Dcl = nil
+		fn.ClosureVars = nil
+		// We need to retain debug info for inlined functions because it is used to build
+		// DWARF for the functions that this function was inlined into.
+		if !fn.LSym.WasInlined() {
+			fn.DebugInfo = nil
+		}
+
+		backend.mu.Lock()
+		b.running--
+		if len(closures) != 0 {
+			if len(b.queue) == 0 {
+				backend.batches = slices.Insert(backend.batches, 0, b)
+			}
+			b.queue = append(b.queue, closures...)
+			backend.work.Broadcast()
+		}
+		if len(b.queue) == 0 && b.running == 0 {
+			close(b.done)
+		}
+	}
 }

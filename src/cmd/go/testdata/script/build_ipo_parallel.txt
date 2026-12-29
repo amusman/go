@@ -1,0 +1,57 @@
+# Test that go build -ipo gives the same binary whether or not the compiler
+# works on several packages at a time.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+env GOCACHE=$WORK/cache1
+env GOMAXPROCS=1
+go build -ipo -trimpath -o serial$GOEXE m
+
+env GOCACHE=$WORK/cache2
+env GOMAXPROCS=4
+go build -ipo -x -trimpath -o parallel$GOEXE m
+stderr 'compile.* -ipomerge=.* -c=4'
+
+cmp serial$GOEXE parallel$GOEXE
+exec ./parallel$GOEXE
+stdout '^\[1 2 3\] true$'
+
+-- go.mod --
+module m
+
+go 1.26
+-- m.go --
+package main
+
+import (
+	"fmt"
+	"m/lib"
+)
+
+func main() {
+	s := lib.Sorted([]int{3, 1, 2})
+	fmt.Println(s, lib.Key[int]{K: 1} == lib.Key[int]{K: 1})
+}
+-- lib/lib.go --
+package lib
+
+import "slices"
+
+type Key[T comparable] struct {
+	K    T
+	name string
+}
+
+func Sorted[T int | string](s []T) []T {
+	s = slices.Clone(s)
+	slices.SortFunc(s, func(a, b T) int {
+		if a < b {
+			return -1
+		}
+		return 1
+	})
+	return s
+}

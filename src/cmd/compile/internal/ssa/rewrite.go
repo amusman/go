@@ -1709,5 +1709,11 @@ func GetLoong64BSTRPICKVAuxInt(n uint64) int64 {
 	return int64((msb << 6) | lsb)
 }
 
+// MatchConvertHash reports whether v uses the new conversion of floating point
+// numbers to integers.
+func MatchConvertHash(v *Value) bool {
+	return base.ConvertHash.MatchPosIn(v.Block.Func.Fe.Func().Target.Ctxt, v.Pos, nil)
+}
+
 // Zerobase returns the symbol runtime.zerobase for the function that v is in.
 func Zerobase(v *Value) *obj.LSym { return v.Block.Func.Fe.Func().Target.Syms.Zerobase }

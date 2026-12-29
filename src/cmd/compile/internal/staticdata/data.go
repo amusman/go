@@ -372,8 +372,7 @@ func InitConst(n *ir.Name, noff int64, c ir.Node, wid int) {
 	}
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	slicedataGen = 0
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&slicedataGen, nil)
 }

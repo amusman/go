@@ -1261,14 +1261,13 @@ func CanOptimize(fn *ir.Func) bool {
 	return true
 }
 
-// ResetForPackage resets the state that belongs to one package, for a
-// merged compile.
-func ResetForPackage() {
-	varToMapInit = nil
-	MapInitToVar = nil
-	statuniqgen = 0
-	CurFunc = nil
-	clear(funcGen)
-	mapinitgen = 0
-	varInitGen = 0
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&varToMapInit, nil)
+	base.PerPackage(&MapInitToVar, nil)
+	base.PerPackage(&statuniqgen, nil)
+	base.PerPackage(&CurFunc, nil)
+	base.PerPackage(&funcGen, func() map[string]int { return make(map[string]int) })
+	base.PerPackage(&mapinitgen, nil)
+	base.PerPackage(&varInitGen, nil)
 }

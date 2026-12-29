@@ -164,7 +164,7 @@ func Info(pkg *ir.Package, ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, c
 	}
 
 	scopes = assembleScopes(pkg, fnsym, fn, dwarfVars, varScopes)
-	if base.Flag.GenDwarfInl > 0 {
+	if pkg.GenDwarfInl > 0 {
 		inlcalls = assembleInlines(pkg, fnsym, dwarfVars)
 	}
 	return scopes, inlcalls
@@ -348,7 +348,7 @@ func createConservativeVar(pkg *ir.Package, fnsym *obj.LSym, fn *ir.Func, n *ir.
 		tag = dwarf.DW_TAG_formal_parameter
 	}
 	inlIndex := 0
-	if base.Flag.GenDwarfInl > 1 {
+	if pkg.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
 			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
@@ -492,7 +492,7 @@ func createSimpleVar(pkg *ir.Package, fnsym *obj.LSym, n *ir.Name, closureVars m
 	typename := dwarf.InfoPrefix + types.TypeSymName(n.Type())
 	delete(fnsym.Func().Autot, reflectdata.TypeLinksymIn(pkg, n.Type()))
 	inlIndex := 0
-	if base.Flag.GenDwarfInl > 1 {
+	if pkg.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
 			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
@@ -537,7 +537,7 @@ func createComplexVar(pkg *ir.Package, fnsym *obj.LSym, fn *ir.Func, varID ssa.V
 	delete(fnsym.Func().Autot, gotype)
 	typename := dwarf.InfoPrefix + gotype.Name[len("type:"):]
 	inlIndex := 0
-	if base.Flag.GenDwarfInl > 1 {
+	if pkg.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
 			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
