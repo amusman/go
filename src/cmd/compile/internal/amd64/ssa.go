@@ -229,7 +229,7 @@ func memIdx(a *obj.Addr, v *ssa.Value) {
 func getgFromTLS(s *ssagen.State, r int16) {
 	// See the comments in cmd/internal/obj/x86/obj6.go
 	// near CanUse1InsnTLS for a detailed explanation of these instructions.
-	if x86.CanUse1InsnTLS(base.Ctxt) {
+	if x86.CanUse1InsnTLS(s.Target().Ctxt) {
 		// MOVQ (TLS), r
 		p := s.Prog(x86.AMOVQ)
 		p.From.Type = obj.TYPE_MEM
@@ -1462,7 +1462,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		}
 		p := s.Prog(mov)
 		p.From.Type = obj.TYPE_ADDR
-		p.From.Offset = -base.Ctxt.Arch.FixedFrameSize // 0 on amd64, just to be consistent with other architectures
+		p.From.Offset = -s.Target().Ctxt.Arch.FixedFrameSize // 0 on amd64, just to be consistent with other architectures
 		p.From.Name = obj.NAME_PARAM
 		p.To.Type = obj.TYPE_REG
 		p.To.Reg = v.Reg()
@@ -1472,7 +1472,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p.To.Type = obj.TYPE_MEM
 		p.To.Name = obj.NAME_EXTERN
 		// AuxInt encodes how many buffer entries we need.
-		p.To.Sym = ir.Syms.GCWriteBarrier[v.AuxInt-1]
+		p.To.Sym = s.Target().Syms.GCWriteBarrier[v.AuxInt-1]
 
 	case ssaop.OpAMD64LoweredPanicBoundsRR, ssaop.OpAMD64LoweredPanicBoundsRC, ssaop.OpAMD64LoweredPanicBoundsCR, ssaop.OpAMD64LoweredPanicBoundsCC:
 		// Compute the constant we put in the PCData entry for this call.
@@ -1558,7 +1558,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p = s.Prog(obj.ACALL)
 		p.To.Type = obj.TYPE_MEM
 		p.To.Name = obj.NAME_EXTERN
-		p.To.Sym = ir.Syms.PanicBounds
+		p.To.Sym = s.Target().Syms.PanicBounds
 
 	case ssaop.OpAMD64NEGQ, ssaop.OpAMD64NEGL,
 		ssaop.OpAMD64BSWAPQ, ssaop.OpAMD64BSWAPL,
@@ -2101,7 +2101,7 @@ func zeroX15(s *ssagen.State) {
 	p := s.Prog(x86.ACMPB)
 	p.From.Type = obj.TYPE_MEM
 	p.From.Name = obj.NAME_EXTERN
-	p.From.Sym = ir.Syms.X86HasAVX
+	p.From.Sym = s.Target().Syms.X86HasAVX
 	p.To.Type = obj.TYPE_CONST
 	p.To.Offset = 1
 	jmp := s.Prog(x86.AJNE)
@@ -2729,7 +2729,7 @@ func loadRegResult(s *ssagen.State, f *ssa.Func, t *types.Type, reg int16, n *ir
 	p := s.Prog(loadByRegWidth(reg, t.Size(), f.Entry.CPUfeatures.HasFeature(ssa.CPUavx)))
 	p.From.Type = obj.TYPE_MEM
 	p.From.Name = obj.NAME_AUTO
-	p.From.Sym = n.Linksym()
+	p.From.Sym = s.Target().Linksym(n)
 	p.From.Offset = n.FrameOffset() + off
 	p.To.Type = obj.TYPE_REG
 	p.To.Reg = reg
@@ -2740,7 +2740,7 @@ func spillArgReg(pp *objw.Progs, p *obj.Prog, f *ssa.Func, t *types.Type, reg in
 	// See loadRegResult for why the entry block's features apply.
 	p = pp.Append(p, storeByRegWidth(reg, t.Size(), f.Entry.CPUfeatures.HasFeature(ssa.CPUavx)), obj.TYPE_REG, reg, 0, obj.TYPE_MEM, 0, n.FrameOffset()+off)
 	p.To.Name = obj.NAME_PARAM
-	p.To.Sym = n.Linksym()
+	p.To.Sym = pp.CurFunc.Target.Linksym(n)
 	p.Pos = p.Pos.WithNotStmt()
 	return p
 }

@@ -7,7 +7,6 @@ package amd64
 import (
 	"cmd/compile/internal/abi"
 	"cmd/compile/internal/bitvec"
-	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ssa"
 	"cmd/compile/internal/ssa/block"
 	"cmd/compile/internal/ssa/ssaop"
@@ -47,7 +46,7 @@ func vzeroupper(s *ssagen.State, avxEnsured bool) {
 	p := s.Prog(x86.ACMPB)
 	p.From.Type = obj.TYPE_MEM
 	p.From.Name = obj.NAME_EXTERN
-	p.From.Sym = ir.Syms.X86HasAVX
+	p.From.Sym = s.Target().Syms.X86HasAVX
 	p.To.Type = obj.TYPE_CONST
 	p.To.Offset = 1
 	jmp := s.Prog(x86.AJNE)

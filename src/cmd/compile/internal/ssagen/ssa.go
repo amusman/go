@@ -44,8 +44,7 @@ import (
 	rtabi "internal/abi"
 )
 
-var ssaConfig *ssa.Config
-var ssaCaches []ssa.Cache
+var ssaCaches []ssa.Cache // by worker
 
 var ssaDump string     // early copy of $GOSSAFUNC; the func name to dump output for
 var ssaDir string      // optional destination for ssa dump file
@@ -87,8 +86,10 @@ func InitEnv() {
 }
 
 func InitConfig(config *ssa.Config) {
-	ssaConfig = config
-	ssaConfig.SIMDObjReg = Arch.SIMDObjReg
+	st := stateOf(typecheck.Target)
+	st.config = config
+	ir.Syms = typecheck.Target.Syms
+	config.SIMDObjReg = Arch.SIMDObjReg
 
 	if Arch.SoftFloat {
 		softfloatInit()
@@ -110,8 +111,10 @@ func InitConfig(config *ssa.Config) {
 	_ = types.NewPtr(deferstruct())                                         // *runtime._defer
 	types.NewPtrCacheEnabled = false
 
-	ssaConfig.Race = base.Flag.Race
-	ssaCaches = make([]ssa.Cache, base.Flag.LowerC)
+	config.Race = base.Flag.Race
+	if len(ssaCaches) != base.Flag.LowerC {
+		ssaCaches = make([]ssa.Cache, base.Flag.LowerC)
+	}
 
 	// Set up some runtime functions we'll need to call.
 	ir.Syms.AssertE2I = typecheck.LookupRuntimeFunc("assertE2I")
@@ -236,7 +239,7 @@ func InitTables() {
 // stack map is not needed there (the parameters survive only long
 // enough to call the wrapped assembly function).
 func AbiForBodylessFuncStackMap(fn *ir.Func) *abi.ABIConfig {
-	return ssaConfig.ABI0
+	return stateOf(typecheck.Target).config.ABI0
 }
 
 // abiForFunc implements ABI policy for a function.
@@ -291,7 +294,7 @@ func (s *state) emitOpenDeferInfo() {
 		}
 	}
 
-	x := base.Ctxt.Lookup(s.curfn.LSym.Name + ".opendefer")
+	x := s.curfn.Target.Ctxt.Lookup(s.curfn.LSym.Name + ".opendefer")
 	x.Set(obj.AttrContentAddressable, true)
 	x.Align = 1
 	s.curfn.LSym.Func().OpenCodedDeferInfo = x
@@ -306,6 +309,7 @@ func (s *state) emitOpenDeferInfo() {
 func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*ssa.Func, ssa.HTMLWriter) {
 	name := ir.FuncName(fn)
 
+	ssaConfig := stateOf(fn.Target).config
 	abiSelf := abiForFunc(fn, ssaConfig.ABI0, ssaConfig.ABI1)
 
 	printssa := false
@@ -322,7 +326,7 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 				ssaDump = ssaDump[:l-3] + "," + ssaDump[l-2:l-1]
 			}
 		}
-		pkgDotName := base.Ctxt.Pkgpath + "." + nameOptABI
+		pkgDotName := fn.Target.Ctxt.Pkgpath + "." + nameOptABI
 		printssa = nameOptABI == ssaDump || // "(*Reader).Reset"
 			pkgDotName == ssaDump || // "compress/gzip.(*Reader).Reset"
 			strings.HasSuffix(pkgDotName, ssaDump) && strings.HasSuffix(pkgDotName, "/"+ssaDump) // "gzip.(*Reader).Reset"
@@ -391,7 +395,7 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 	if printssa {
 		ssaDF := ssaDumpFile
 		if ssaDir != "" {
-			ssaDF = filepath.Join(ssaDir, base.Ctxt.Pkgpath+"."+s.f.NameABI()+".html")
+			ssaDF = filepath.Join(ssaDir, fn.Target.Ctxt.Pkgpath+"."+s.f.NameABI()+".html")
 			ssaD := filepath.Dir(ssaDF)
 			os.MkdirAll(ssaD, 0755)
 		}
@@ -411,7 +415,7 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 	switch {
 	case base.Debug.NoOpenDefer != 0:
 		s.hasOpenDefers = false
-	case s.hasOpenDefers && (base.Ctxt.Flag_shared || base.Ctxt.Flag_dynlink) && base.Ctxt.Arch.Name == "386":
+	case s.hasOpenDefers && (fn.Target.Ctxt.Flag_shared || fn.Target.Ctxt.Flag_dynlink) && fn.Target.Ctxt.Arch.Name == "386":
 		// Don't support open-coded defers for 386 ONLY when using shared
 		// libraries, because there is extra code (added by rewriteToUseGot())
 		// preceding the deferreturn/ret code that we don't track correctly.
@@ -535,7 +539,7 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 			// For a range body closure, keep its closure pointer live on the
 			// stack with a special name, so the debugger can look for it and
 			// find the parent frame.
-			sym := &types.Sym{Name: ".closureptr", Pkg: types.LocalPkg}
+			sym := &types.Sym{Name: ".closureptr", Pkg: fn.Target.Local}
 			cloSlot := s.curfn.NewLocal(src.NoXPos, sym, s.f.Config.Types.BytePtr)
 			cloSlot.SetUsed(true)
 			cloSlot.SetEsc(ir.EscNever)
@@ -580,7 +584,7 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 
 	// Convert the AST-based IR to the SSA-based IR
 	if s.instrumentEnterExit {
-		s.rtcall(ir.Syms.Racefuncenter, true, nil, s.newValue0(ssaop.OpGetCallerPC, types.Types[types.TUINTPTR]))
+		s.rtcall(fn.Target.Syms.Racefuncenter, true, nil, s.newValue0(ssaop.OpGetCallerPC, types.Types[types.TUINTPTR]))
 	}
 	s.zeroResults()
 	s.paramsToHeap()
@@ -801,7 +805,7 @@ func (s *state) flushPendingHeapAllocations() {
 		s.constBool(true),             // needZero TODO: false is ok?
 		call.Args[1],                  // memory
 	}
-	mallocSym := ir.Syms.MallocGC
+	mallocSym := s.curfn.Target.Syms.MallocGC
 	if specialMallocSym := s.specializedMallocSym(size, false); specialMallocSym != nil {
 		mallocSym = specialMallocSym
 	}
@@ -828,12 +832,12 @@ func (s *state) specializedMallocSym(size int64, hasPointers bool) *obj.LSym {
 	divRoundUp := func(n, a uintptr) uintptr { return (n + a - 1) / a }
 	sizeClass := gc.SizeToSizeClass8[divRoundUp(uintptr(size), gc.SmallSizeDiv)]
 	if hasPointers {
-		return ir.Syms.MallocGCSmallScanNoHeader[sizeClass]
+		return s.curfn.Target.Syms.MallocGCSmallScanNoHeader[sizeClass]
 	}
 	if size < gc.TinySize {
-		return ir.Syms.MallocGCTiny
+		return s.curfn.Target.Syms.MallocGCTiny
 	}
-	return ir.Syms.MallocGCSmallNoScan[sizeClass]
+	return s.curfn.Target.Syms.MallocGCSmallNoScan[sizeClass]
 }
 
 func (s *state) sizeSpecializedMallocEnabled() bool {
@@ -859,7 +863,7 @@ func (s *state) setHeapaddr(pos src.XPos, n *ir.Name, ptr *ssa.Value) {
 	}
 
 	// Declare variable to hold address.
-	sym := &types.Sym{Name: "&" + n.Sym().Name, Pkg: types.LocalPkg}
+	sym := &types.Sym{Name: "&" + n.Sym().Name, Pkg: s.curfn.Target.Local}
 	addr := s.curfn.NewLocal(pos, sym, types.NewPtr(n.Type()))
 	addr.SetUsed(true)
 	types.CalcSize(addr.Type())
@@ -875,7 +879,7 @@ func (s *state) setHeapaddr(pos src.XPos, n *ir.Name, ptr *ssa.Value) {
 // newObject returns an SSA value denoting new(typ).
 func (s *state) newObject(typ *types.Type) *ssa.Value {
 	if typ.Size() == 0 {
-		return s.newValue1A(ssaop.OpAddr, types.NewPtr(typ), ir.Syms.Zerobase, s.sb)
+		return s.newValue1A(ssaop.OpAddr, types.NewPtr(typ), s.curfn.Target.Syms.Zerobase, s.sb)
 	}
 	rtype := s.reflectType(typ)
 	if specialMallocSym := s.specializedMallocSym(typ.Size(), typ.HasPointers()); specialMallocSym != nil {
@@ -885,19 +889,19 @@ func (s *state) newObject(typ *types.Type) *ssa.Value {
 			s.constBool(true),
 		)[0]
 	}
-	return s.rtcall(ir.Syms.Newobject, true, []*types.Type{types.NewPtr(typ)}, rtype)[0]
+	return s.rtcall(s.curfn.Target.Syms.Newobject, true, []*types.Type{types.NewPtr(typ)}, rtype)[0]
 }
 
 // newObjectNonSpecialized returns an SSA value denoting new(typ). It does
 // not produce size-specialized malloc functions.
 func (s *state) newObjectNonSpecialized(typ *types.Type, rtype *ssa.Value) *ssa.Value {
 	if typ.Size() == 0 {
-		return s.newValue1A(ssaop.OpAddr, types.NewPtr(typ), ir.Syms.Zerobase, s.sb)
+		return s.newValue1A(ssaop.OpAddr, types.NewPtr(typ), s.curfn.Target.Syms.Zerobase, s.sb)
 	}
 	if rtype == nil {
 		rtype = s.reflectType(typ)
 	}
-	return s.rtcall(ir.Syms.Newobject, true, []*types.Type{types.NewPtr(typ)}, rtype)[0]
+	return s.rtcall(s.curfn.Target.Syms.Newobject, true, []*types.Type{types.NewPtr(typ)}, rtype)[0]
 }
 
 func (s *state) checkPtrAlignment(n *ir.ConvExpr, v *ssa.Value, count *ssa.Value) {
@@ -928,7 +932,7 @@ func (s *state) checkPtrAlignment(n *ir.ConvExpr, v *ssa.Value, count *ssa.Value
 	} else {
 		rtype = s.reflectType(elem)
 	}
-	s.rtcall(ir.Syms.CheckPtrAlignment, true, nil, v, rtype, count)
+	s.rtcall(s.curfn.Target.Syms.CheckPtrAlignment, true, nil, v, rtype, count)
 }
 
 // reflectType returns an SSA value representing a pointer to typ's
@@ -936,13 +940,13 @@ func (s *state) checkPtrAlignment(n *ir.ConvExpr, v *ssa.Value, count *ssa.Value
 func (s *state) reflectType(typ *types.Type) *ssa.Value {
 	// TODO(mdempsky): Make this Fatalf under Unified IR; frontend needs
 	// to supply RType expressions.
-	lsym := reflectdata.TypeLinksym(typ)
+	lsym := reflectdata.TypeLinksymIn(s.curfn.Target, typ)
 	return s.entryNewValue1A(ssaop.OpAddr, types.NewPtr(types.Types[types.TUINT8]), lsym, s.sb)
 }
 
 func dumpSourcesColumn(writer *ssahtml.HTMLWriter, fn *ir.Func) {
 	// Read sources of target function fn.
-	fname := base.Ctxt.PosTable.Pos(fn.Pos()).Filename()
+	fname := fn.Target.Ctxt.PosTable.Pos(fn.Pos()).Filename()
 	targetFn, err := readFuncLines(fname, fn.Pos().Line(), fn.Endlineno.Line())
 	if err != nil {
 		writer.Logf("cannot read sources for function %v: %v", fn, err)
@@ -952,7 +956,7 @@ func dumpSourcesColumn(writer *ssahtml.HTMLWriter, fn *ir.Func) {
 	var inlFns []*ssahtml.FuncLines
 	for _, fi := range ssaDumpInlined {
 		elno := fi.Endlineno
-		fname := base.Ctxt.PosTable.Pos(fi.Pos()).Filename()
+		fname := fn.Target.Ctxt.PosTable.Pos(fi.Pos()).Filename()
 		fnLines, err := readFuncLines(fname, fi.Pos().Line(), elno.Line())
 		if err != nil {
 			writer.Logf("cannot read sources for inlined function %v: %v", fi, err)
@@ -1537,11 +1541,11 @@ func (s *state) instrument2(t *types.Type, addr, addr2 *ssa.Value, kind instrume
 	if base.Flag.MSan {
 		switch kind {
 		case instrumentRead:
-			fn = ir.Syms.Msanread
+			fn = s.curfn.Target.Syms.Msanread
 		case instrumentWrite:
-			fn = ir.Syms.Msanwrite
+			fn = s.curfn.Target.Syms.Msanwrite
 		case instrumentMove:
-			fn = ir.Syms.Msanmove
+			fn = s.curfn.Target.Syms.Msanmove
 		default:
 			panic("unreachable")
 		}
@@ -1552,9 +1556,9 @@ func (s *state) instrument2(t *types.Type, addr, addr2 *ssa.Value, kind instrume
 		// composites with only one element don't have subobjects, though.
 		switch kind {
 		case instrumentRead:
-			fn = ir.Syms.Racereadrange
+			fn = s.curfn.Target.Syms.Racereadrange
 		case instrumentWrite:
-			fn = ir.Syms.Racewriterange
+			fn = s.curfn.Target.Syms.Racewriterange
 		default:
 			panic("unreachable")
 		}
@@ -1564,18 +1568,18 @@ func (s *state) instrument2(t *types.Type, addr, addr2 *ssa.Value, kind instrume
 		// address, as any write must write the first byte.
 		switch kind {
 		case instrumentRead:
-			fn = ir.Syms.Raceread
+			fn = s.curfn.Target.Syms.Raceread
 		case instrumentWrite:
-			fn = ir.Syms.Racewrite
+			fn = s.curfn.Target.Syms.Racewrite
 		default:
 			panic("unreachable")
 		}
 	} else if base.Flag.ASan {
 		switch kind {
 		case instrumentRead:
-			fn = ir.Syms.Asanread
+			fn = s.curfn.Target.Syms.Asanread
 		case instrumentWrite:
-			fn = ir.Syms.Asanwrite
+			fn = s.curfn.Target.Syms.Asanwrite
 		default:
 			panic("unreachable")
 		}
@@ -1644,14 +1648,14 @@ func (s *state) moveWhichMayOverlap(t *types.Type, dst, src *ssa.Value, mayOverl
 		// Cases where this is happening must pass mayOverlap to false.
 		// (Currently this only happens when unmarshaling results of a call.)
 		if t.HasPointers() {
-			s.rtcall(ir.Syms.Typedmemmove, true, nil, s.reflectType(t), dst, src)
+			s.rtcall(s.curfn.Target.Syms.Typedmemmove, true, nil, s.reflectType(t), dst, src)
 			// We would have otherwise implemented this move with straightline code,
 			// including a write barrier. Pretend we issue a write barrier here,
 			// so that the write barrier tests work. (Otherwise they'd need to know
 			// the details of IsInlineableMemmove.)
 			s.curfn.SetWBPos(s.peekPos())
 		} else {
-			s.rtcall(ir.Syms.Memmove, true, nil, dst, src, s.constInt(types.Types[types.TUINTPTR], t.Size()))
+			s.rtcall(s.curfn.Target.Syms.Memmove, true, nil, dst, src, s.constInt(types.Types[types.TUINTPTR], t.Size()))
 		}
 		ssa.LogLargeCopy(s.f.Name, s.peekPos(), t.Size())
 		return
@@ -2373,7 +2377,7 @@ func (s *state) stmt(n ir.Node) {
 			s.startBlock(cacheMiss)
 		}
 
-		r := s.rtcall(ir.Syms.InterfaceSwitch, true, []*types.Type{typs.Int, typs.BytePtr}, d, t)
+		r := s.rtcall(s.curfn.Target.Syms.InterfaceSwitch, true, []*types.Type{typs.Int, typs.BytePtr}, d, t)
 		s.assign(n.Case, r[0], false, 0)
 		s.assign(n.Itab, r[1], false, 0)
 
@@ -2434,7 +2438,7 @@ func (s *state) exit() *ssa.Block {
 			// straight-line, with no branches or blocks (see
 			// appendUnwindHandler).
 			s.pushLine(s.curfn.Endlineno)
-			s.rtcall(ir.Syms.Deferreturn, true, nil)
+			s.rtcall(s.curfn.Target.Syms.Deferreturn, true, nil)
 			s.popLine()
 		}
 	}
@@ -2472,7 +2476,7 @@ func (s *state) exit() *ssa.Block {
 	// Note: This has to happen after we load any heap-allocated results,
 	// otherwise races will be attributed to the caller instead.
 	if s.instrumentEnterExit {
-		s.rtcall(ir.Syms.Racefuncexit, true, nil)
+		s.rtcall(s.curfn.Target.Syms.Racefuncexit, true, nil)
 	}
 
 	results[len(results)-1] = s.mem()
@@ -3102,7 +3106,7 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 			//
 			// TODO(mdempsky): Investigate using "len != 0" instead of "ptr != nil".
 			cond := s.newValue2(ssaop.OpNeqPtr, types.Types[types.TBOOL], ptr, s.constNil(ptr.Type))
-			zerobase := s.newValue1A(ssaop.OpAddr, ptr.Type, ir.Syms.Zerobase, s.sb)
+			zerobase := s.newValue1A(ssaop.OpAddr, ptr.Type, s.curfn.Target.Syms.Zerobase, s.sb)
 			ptr = s.ternary(cond, ptr, zerobase)
 		}
 		len := s.newValue1(ssaop.OpStringLen, types.Types[types.TINT], str)
@@ -3110,7 +3114,7 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 	case ir.OCFUNC:
 		n := n.(*ir.UnaryExpr)
 		name := n.X.(*ir.Name)
-		aux := name.Linksym()
+		aux := s.curfn.Target.Linksym(name)
 		// OCFUNC is used to build function values, which must
 		// always reference ABIInternal entry points.
 		if aux.ABI() != obj.ABIInternal {
@@ -3120,7 +3124,7 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 			// wasm32 function values store a call_indirect table index.
 			// Read it from the same function-value symbol used by static
 			// data and closures.
-			funcval := staticdata.FuncLinksym(name)
+			funcval := staticdata.FuncLinksymIn(s.curfn.Target, name)
 			addr := s.entryNewValue1A(ssaop.OpAddr, types.NewPtr(n.Type()), funcval, s.sb)
 			return s.load(n.Type(), addr)
 		}
@@ -3129,7 +3133,7 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 		n := n.(*ir.Name)
 		if n.Class == ir.PFUNC {
 			// "value" of a function is the address of the function's closure
-			sym := staticdata.FuncLinksym(n)
+			sym := staticdata.FuncLinksymIn(s.curfn.Target, n)
 			return s.entryNewValue1A(ssaop.OpAddr, types.NewPtr(n.Type()), sym, s.sb)
 		}
 		if s.canSSA(n) {
@@ -3467,7 +3471,7 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 		bt := b.Type
 		if bt.IsSigned() {
 			cmp := s.newValue2(s.ssaOp(ir.OLE, bt), types.Types[types.TBOOL], s.zeroVal(bt), b)
-			s.check(cmp, ir.Syms.Panicshift)
+			s.check(cmp, s.curfn.Target.Syms.Panicshift)
 			bt = bt.ToUnsigned()
 		}
 		return s.newValue2(s.ssaShiftOp(n.Op(), n.Type(), bt), a.Type, a, b)
@@ -4125,23 +4129,23 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 			s.defvars[s.f.Entry.ID][memVar] = mem
 			info.usedStatic = true
 		}
-		fn := ir.Syms.GrowsliceBuf
+		fn := s.curfn.Target.Syms.GrowsliceBuf
 		if goexperiment.RuntimeFreegc && n.AppendNoAlias && !et.HasPointers() {
 			// The append is for a non-aliased slice where the runtime knows how to free
 			// the old logically dead backing store after growth.
 			// TODO(thepudds): for now, we only use the NoAlias version for element types
 			// without pointers while waiting on additional runtime support (CL 698515).
-			fn = ir.Syms.GrowsliceBufNoAlias
+			fn = s.curfn.Target.Syms.GrowsliceBufNoAlias
 		}
 		r = s.rtcall(fn, true, []*types.Type{n.Type()}, p, l, c, nargs, taddr, s.addr(info.store), s.constInt(types.Types[types.TINT], info.K))
 	} else {
-		fn := ir.Syms.Growslice
+		fn := s.curfn.Target.Syms.Growslice
 		if goexperiment.RuntimeFreegc && n.AppendNoAlias && !et.HasPointers() {
 			// The append is for a non-aliased slice where the runtime knows how to free
 			// the old logically dead backing store after growth.
 			// TODO(thepudds): for now, we only use the NoAlias version for element types
 			// without pointers while waiting on additional runtime support (CL 698515).
-			fn = ir.Syms.GrowsliceNoAlias
+			fn = s.curfn.Target.Syms.GrowsliceNoAlias
 		}
 		r = s.rtcall(fn, true, []*types.Type{n.Type()}, p, l, c, nargs, taddr)
 	}
@@ -4290,16 +4294,16 @@ func (s *state) move2heap(n *ir.MoveToHeapExpr) *ssa.Value {
 	if et.HasPointers() {
 		typ := s.expr(n.RType)
 		if n.PreserveCapacity {
-			newSlice = s.rtcall(ir.Syms.MoveSlice, true, []*types.Type{slice.Type}, typ, p, l, c)[0]
+			newSlice = s.rtcall(s.curfn.Target.Syms.MoveSlice, true, []*types.Type{slice.Type}, typ, p, l, c)[0]
 		} else {
-			newSlice = s.rtcall(ir.Syms.MoveSliceNoCap, true, []*types.Type{slice.Type}, typ, p, l)[0]
+			newSlice = s.rtcall(s.curfn.Target.Syms.MoveSliceNoCap, true, []*types.Type{slice.Type}, typ, p, l)[0]
 		}
 	} else {
 		elemSize := s.constInt(types.Types[types.TUINTPTR], et.Size())
 		if n.PreserveCapacity {
-			newSlice = s.rtcall(ir.Syms.MoveSliceNoScan, true, []*types.Type{slice.Type}, elemSize, p, l, c)[0]
+			newSlice = s.rtcall(s.curfn.Target.Syms.MoveSliceNoScan, true, []*types.Type{slice.Type}, elemSize, p, l, c)[0]
 		} else {
-			newSlice = s.rtcall(ir.Syms.MoveSliceNoCapNoScan, true, []*types.Type{slice.Type}, elemSize, p, l)[0]
+			newSlice = s.rtcall(s.curfn.Target.Syms.MoveSliceNoCapNoScan, true, []*types.Type{slice.Type}, elemSize, p, l)[0]
 		}
 	}
 	// Decompose output slice
@@ -5017,7 +5021,7 @@ func (s *state) openDeferExit() {
 			aux := ssa.ClosureAuxCall(s.f.ABIDefault.ABIAnalyzeTypes(nil, nil))
 			call = s.newValue2A(ssaop.OpClosureLECall, aux.LateExpansionResultType(), aux, codeptr, v)
 		} else {
-			aux := ssa.StaticAuxCall(fn.(*ir.Name).Linksym(), s.f.ABIDefault.ABIAnalyzeTypes(nil, nil))
+			aux := ssa.StaticAuxCall(s.curfn.Target.Linksym(fn.(*ir.Name)), s.f.ABIDefault.ABIAnalyzeTypes(nil, nil))
 			call = s.newValue0A(ssaop.OpStaticLECall, aux.LateExpansionResultType(), aux)
 		}
 		callArgs = append(callArgs, s.mem())
@@ -5071,7 +5075,7 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 	case ir.OCALLFUNC:
 		if (k == callNormal || k == callTail) && fn.Op() == ir.ONAME && fn.(*ir.Name).Class == ir.PFUNC {
 			fn := fn.(*ir.Name)
-			calleeLSym = callTargetLSym(fn)
+			calleeLSym = s.callTargetLSym(fn)
 			if buildcfg.Experiment.RegabiArgs {
 				// This is a static call, so it may be
 				// a direct call to a non-ABIInternal
@@ -5143,7 +5147,7 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 
 		// Call runtime.deferprocStack with pointer to _defer record.
 		ACArgs = append(ACArgs, types.Types[types.TUINTPTR])
-		aux := ssa.StaticAuxCall(ir.Syms.DeferprocStack, s.f.ABIDefault.ABIAnalyzeTypes(ACArgs, ACResults))
+		aux := ssa.StaticAuxCall(s.curfn.Target.Syms.DeferprocStack, s.f.ABIDefault.ABIAnalyzeTypes(ACArgs, ACResults))
 		callArgs = append(callArgs, addr, s.mem())
 		call = s.newValue0A(ssaop.OpStaticLECall, aux.LateExpansionResultType(), aux)
 		call.AddArgs(callArgs...)
@@ -5151,7 +5155,7 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 	} else {
 		// Store arguments to stack, including defer/go arguments and receiver for method calls.
 		// These are written in SP-offset order.
-		argStart := base.Ctxt.Arch.FixedFrameSize
+		argStart := s.curfn.Target.Ctxt.Arch.FixedFrameSize
 		// Defer/go args.
 		if k != callNormal && k != callTail {
 			// Write closure (arg to newproc/deferproc).
@@ -5203,7 +5207,7 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 		// arguments are evaluated, otherwise races in the argument
 		// expressions would be attributed to the caller instead.
 		if k == callTail && s.instrumentEnterExit {
-			s.rtcall(ir.Syms.Racefuncexit, true, nil)
+			s.rtcall(s.curfn.Target.Syms.Racefuncexit, true, nil)
 		}
 
 		callArgs = append(callArgs, s.mem())
@@ -5211,14 +5215,14 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 		// call target
 		switch {
 		case k == callDefer:
-			sym := ir.Syms.Deferproc
+			sym := s.curfn.Target.Syms.Deferproc
 			if dextra != nil {
-				sym = ir.Syms.Deferprocat
+				sym = s.curfn.Target.Syms.Deferprocat
 			}
 			aux := ssa.StaticAuxCall(sym, s.f.ABIDefault.ABIAnalyzeTypes(ACArgs, ACResults)) // TODO paramResultInfo for Deferproc(at)
 			call = s.newValue0A(ssaop.OpStaticLECall, aux.LateExpansionResultType(), aux)
 		case k == callGo:
-			aux := ssa.StaticAuxCall(ir.Syms.Newproc, s.f.ABIDefault.ABIAnalyzeTypes(ACArgs, ACResults))
+			aux := ssa.StaticAuxCall(s.curfn.Target.Syms.Newproc, s.f.ABIDefault.ABIAnalyzeTypes(ACArgs, ACResults))
 			call = s.newValue0A(ssaop.OpStaticLECall, aux.LateExpansionResultType(), aux) // TODO paramResultInfo for Newproc
 		case closure != nil:
 			// rawLoad because loading the code pointer from a
@@ -5355,7 +5359,7 @@ func (s *state) addr(n ir.Node) *ssa.Value {
 		// We just return something reasonable in this case.
 		// It will be dynamically unreachable. See issue 77635.
 		s.boundsCheckArrayIndex(n)
-		return s.newValue1A(ssaop.OpAddr, n.Type().PtrTo(), ir.Syms.Zerobase, s.sb)
+		return s.newValue1A(ssaop.OpAddr, n.Type().PtrTo(), s.curfn.Target.Syms.Zerobase, s.sb)
 	}
 
 	t := types.NewPtr(n.Type())
@@ -5379,7 +5383,7 @@ func (s *state) addr(n ir.Node) *ssa.Value {
 		switch n.Class {
 		case ir.PEXTERN:
 			// global variable
-			return linksymOffset(n.Linksym(), 0)
+			return linksymOffset(s.curfn.Target.Linksym(n), 0)
 		case ir.PPARAM:
 			// parameter slot
 			v := s.decladdrs[n]
@@ -5653,7 +5657,7 @@ func (s *state) check(cmp *ssa.Value, fn *obj.LSym) {
 	b.Likely = ssa.BranchLikely
 	bNext := s.f.NewBlock(block.BlockPlain)
 	line := s.peekPos()
-	pos := base.Ctxt.PosTable.Pos(line)
+	pos := s.curfn.Target.Ctxt.PosTable.Pos(line)
 	fl := funcLine{f: fn, base: pos.Base(), line: pos.Line()}
 	bPanic := s.panics[fl]
 	if bPanic == nil {
@@ -5680,7 +5684,7 @@ func (s *state) intDivide(n ir.Node, a, b *ssa.Value) *ssa.Value {
 	if needcheck {
 		// do a size-appropriate check for zero
 		cmp := s.newValue2(s.ssaOp(ir.ONE, n.Type()), types.Types[types.TBOOL], b, s.zeroVal(n.Type()))
-		s.check(cmp, ir.Syms.Panicdivide)
+		s.check(cmp, s.curfn.Target.Syms.Panicdivide)
 	}
 	return s.newValue2(s.ssaOp(n.Op(), n.Type()), a.Type, a, b)
 }
@@ -5692,7 +5696,7 @@ func (s *state) intDivide(n ir.Node, a, b *ssa.Value) *ssa.Value {
 func (s *state) rtcall(fn *obj.LSym, returns bool, results []*types.Type, args ...*ssa.Value) []*ssa.Value {
 	s.prevCall = nil
 	// Write args to the stack
-	off := base.Ctxt.Arch.FixedFrameSize
+	off := s.curfn.Target.Ctxt.Arch.FixedFrameSize
 	var callArgs []*ssa.Value
 	var callArgTypes []*types.Type
 
@@ -5719,7 +5723,7 @@ func (s *state) rtcall(fn *obj.LSym, returns bool, results []*types.Type, args .
 		b := s.endBlock()
 		b.Kind = block.BlockExit
 		b.SetControl(call)
-		call.AuxInt = off - base.Ctxt.Arch.FixedFrameSize
+		call.AuxInt = off - s.curfn.Target.Ctxt.Arch.FixedFrameSize
 		if len(results) > 0 {
 			s.Fatalf("panic call can't have results")
 		}
@@ -6435,7 +6439,7 @@ func (s *state) dottype1(pos src.XPos, src, dst *types.Type, iface, source, targ
 			if !commaok {
 				// On failure, panic by calling panicnildottype.
 				s.startBlock(bFail)
-				s.rtcall(ir.Syms.Panicnildottype, false, nil, target)
+				s.rtcall(s.curfn.Target.Syms.Panicnildottype, false, nil, target)
 
 				// On success, return (perhaps modified) input interface.
 				s.startBlock(bOk)
@@ -6501,7 +6505,7 @@ func (s *state) dottype1(pos src.XPos, src, dst *types.Type, iface, source, targ
 			b.AddEdgeTo(bMerge)
 		} else {
 			// Panic if input is nil.
-			s.rtcall(ir.Syms.Panicnildottype, false, nil, target)
+			s.rtcall(s.curfn.Target.Syms.Panicnildottype, false, nil, target)
 		}
 
 		// Get typ, possibly by loading out of itab.
@@ -6606,13 +6610,13 @@ func (s *state) dottype1(pos src.XPos, src, dst *types.Type, iface, source, targ
 
 		// Call into runtime to get itab for result.
 		if descriptor != nil {
-			itab = s.rtcall(ir.Syms.TypeAssert, true, []*types.Type{byteptr}, d, typ)[0]
+			itab = s.rtcall(s.curfn.Target.Syms.TypeAssert, true, []*types.Type{byteptr}, d, typ)[0]
 		} else {
 			var fn *obj.LSym
 			if commaok {
-				fn = ir.Syms.AssertE2I2
+				fn = s.curfn.Target.Syms.AssertE2I2
 			} else {
-				fn = ir.Syms.AssertE2I
+				fn = s.curfn.Target.Syms.AssertE2I
 			}
 			itab = s.rtcall(fn, true, []*types.Type{byteptr}, target, typ)[0]
 		}
@@ -6676,9 +6680,9 @@ func (s *state) dottype1(pos src.XPos, src, dst *types.Type, iface, source, targ
 			taddr = s.reflectType(src)
 		}
 		if src.IsEmptyInterface() {
-			s.rtcall(ir.Syms.PanicdottypeE, false, nil, itab, target, taddr)
+			s.rtcall(s.curfn.Target.Syms.PanicdottypeE, false, nil, itab, target, taddr)
 		} else {
-			s.rtcall(ir.Syms.PanicdottypeI, false, nil, itab, target, taddr)
+			s.rtcall(s.curfn.Target.Syms.PanicdottypeI, false, nil, itab, target, taddr)
 		}
 
 		// on success, return data from interface
@@ -6864,6 +6868,9 @@ type State struct {
 	UpperDirtyValid  bool
 }
 
+// Target returns the package that the function belongs to.
+func (s *State) Target() *ir.Package { return s.pp.CurFunc.Target }
+
 func (s *State) FuncInfo() *obj.FuncInfo {
 	return s.pp.CurFunc.LSym.Func()
 }
@@ -6970,7 +6977,7 @@ func emitArgInfo(e *ssafn, f *ssa.Func, pp *objw.Progs) {
 
 // emit argument info (locations on stack) of f for traceback.
 func EmitArgInfo(f *ir.Func, abiInfo *abi.ABIParamResultInfo) *obj.LSym {
-	x := base.Ctxt.Lookup(fmt.Sprintf("%s.arginfo%d", f.LSym.Name, f.ABI))
+	x := f.Target.Ctxt.Lookup(fmt.Sprintf("%s.arginfo%d", f.LSym.Name, f.ABI))
 	x.Align = 1
 	// NOTE: do not set ContentAddressable here. This may be referenced from
 	// assembly code by name (in this case f is a declaration).
@@ -7076,7 +7083,7 @@ func EmitArgInfo(f *ir.Func, abiInfo *abi.ABIParamResultInfo) *obj.LSym {
 
 // for wrapper, emit info of wrapped function.
 func emitWrappedFuncInfo(e *ssafn, pp *objw.Progs) {
-	if base.Ctxt.Flag_linkshared {
+	if e.curfn.Target.Ctxt.Flag_linkshared {
 		// Relative reference (SymPtrOff) to another shared object doesn't work.
 		// Unfortunate.
 		return
@@ -7087,8 +7094,8 @@ func emitWrappedFuncInfo(e *ssafn, pp *objw.Progs) {
 		return
 	}
 
-	wsym := wfn.Linksym()
-	x := base.Ctxt.LookupInit(fmt.Sprintf("%s.wrapinfo", wsym.Name), func(x *obj.LSym) {
+	wsym := e.curfn.Target.Linksym(wfn.Nname)
+	x := e.curfn.Target.Ctxt.LookupInit(fmt.Sprintf("%s.wrapinfo", wsym.Name), func(x *obj.LSym) {
 		objw.SymPtrOff(x, 0, wsym)
 		x.Set(obj.AttrContentAddressable, true)
 		x.Align = 4
@@ -7143,7 +7150,7 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 		progToBlock[s.pp.Next] = f.Blocks[0]
 	}
 
-	if base.Ctxt.Flag_locationlists {
+	if e.curfn.Target.Ctxt.Flag_locationlists {
 		if cap(f.Cache.ValueToProgAfter) < f.NumValues() {
 			f.Cache.ValueToProgAfter = make([]*obj.Prog, f.NumValues())
 		}
@@ -7181,7 +7188,7 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 	var hotAlign, hotRequire int64
 
 	if base.Debug.AlignHot > 0 {
-		switch base.Ctxt.Arch.Name {
+		switch e.curfn.Target.Ctxt.Arch.Name {
 		// enable this on a case-by-case basis, with benchmarking.
 		// currently shown:
 		//   good for amd64
@@ -7294,7 +7301,7 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 				p.To.SetConst(int64(idx))
 			}
 
-			if base.Ctxt.Flag_locationlists {
+			if e.curfn.Target.Ctxt.Flag_locationlists {
 				valueToProgAfter[v.ID] = s.pp.Next
 			}
 
@@ -7361,7 +7368,7 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 		p := s.pp.Prog(obj.ACALL)
 		p.To.Type = obj.TYPE_MEM
 		p.To.Name = obj.NAME_EXTERN
-		p.To.Sym = ir.Syms.Deferreturn
+		p.To.Sym = e.curfn.Target.Syms.Deferreturn
 
 		// Load results into registers. So when a deferred function
 		// recovers a panic, it will return to caller with right results.
@@ -7442,7 +7449,7 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 				if p.As == obj.AFUNCDATA || p.As == obj.APCDATA || p.As == obj.ATEXT || p.As == obj.ANOP {
 					continue
 				}
-				if base.Ctxt.PosTable.Pos(p.Pos).Base().InliningIndex() >= 0 {
+				if e.curfn.Target.Ctxt.PosTable.Pos(p.Pos).Base().InliningIndex() >= 0 {
 					// Make a real (not 0-sized) nop.
 					nop := Arch.Ginsnop(s.pp)
 					nop.Pos = e.curfn.Pos().WithIsStmt()
@@ -7471,16 +7478,16 @@ func genssa(htmlWriter ssa.HTMLWriter, f *ssa.Func, pp *objw.Progs) {
 		}
 	}
 
-	if base.Ctxt.Flag_locationlists {
+	if e.curfn.Target.Ctxt.Flag_locationlists {
 		var debugInfo *ssadebug.FuncDebug
 		debugInfo = e.curfn.DebugInfo.(*ssadebug.FuncDebug)
 		// Save off entry ID in case we need it later for DWARF generation
 		// for return values promoted to the heap.
 		debugInfo.EntryID = f.Entry.ID
 		if e.curfn.ABI == obj.ABIInternal && base.Flag.N != 0 {
-			ssadebug.BuildFuncDebugNoOptimized(base.Ctxt, f, base.Debug.LocationLists > 1, StackOffset, debugInfo)
+			ssadebug.BuildFuncDebugNoOptimized(e.curfn.Target.Ctxt, f, base.Debug.LocationLists > 1, StackOffset, debugInfo)
 		} else {
-			ssadebug.BuildFuncDebug(base.Ctxt, f, base.Debug.LocationLists, StackOffset, debugInfo)
+			ssadebug.BuildFuncDebug(e.curfn.Target.Ctxt, f, base.Debug.LocationLists, StackOffset, debugInfo)
 		}
 		bstart := s.bstart
 		idToIdx := make([]int, f.NumBlocks())
@@ -7842,7 +7849,7 @@ func AddAux2(a *obj.Addr, v *ssa.Value, offset int64) {
 		} else {
 			a.Name = obj.NAME_AUTO
 		}
-		a.Sym = n.Linksym()
+		a.Sym = v.Block.Func.Fe.Func().Target.Linksym(n)
 		a.Offset += n.FrameOffset()
 	default:
 		v.Fatalf("aux in %s not implemented %#v", v, v.Aux)
@@ -7994,7 +8001,7 @@ func CheckArgReg(v *ssa.Value) {
 func AddrAuto(a *obj.Addr, v *ssa.Value) {
 	n, off := ssa.AutoVar(v)
 	a.Type = obj.TYPE_MEM
-	a.Sym = n.Linksym()
+	a.Sym = v.Block.Func.Fe.Func().Target.Linksym(n)
 	a.Reg = int16(Arch.REGSP)
 	a.Offset = n.FrameOffset() + off
 	if n.Class == ir.PPARAM || (n.Class == ir.PPARAMOUT && !n.IsOutputParamInRegisters()) {
@@ -8050,7 +8057,7 @@ func (s *State) PrepareCall(v *ssa.Value) {
 	idx := s.livenessMap.Get(v)
 	if !idx.StackMapValid() {
 		// See Liveness.hasStackMap.
-		if sym, ok := v.Aux.(*ssa.AuxCall); !ok || !(sym.Fn == ir.Syms.WBZero || sym.Fn == ir.Syms.WBMove) {
+		if sym, ok := v.Aux.(*ssa.AuxCall); !ok || !(sym.Fn == s.pp.CurFunc.Target.Syms.WBZero || sym.Fn == s.pp.CurFunc.Target.Syms.WBMove) {
 			base.Fatalf("missing stack map index for %v", v.LongString())
 		}
 	}
@@ -8060,8 +8067,8 @@ func (s *State) PrepareCall(v *ssa.Value) {
 	if ok {
 		// Record call graph information for nowritebarrierrec
 		// analysis.
-		if nowritebarrierrecCheck != nil {
-			nowritebarrierrecCheck.recordCall(s.pp.CurFunc, call.Fn, v.Pos)
+		if c := stateOf(s.Target()).nowritebarrierrec; c != nil {
+			c.recordCall(s.pp.CurFunc, call.Fn, v.Pos)
 		}
 	}
 
@@ -8125,7 +8132,7 @@ func (e *ssafn) StringData(s string) *obj.LSym {
 	if e.strings == nil {
 		e.strings = make(map[string]*obj.LSym)
 	}
-	data := staticdata.StringSym(e.curfn.Pos(), s)
+	data := staticdata.StringSymIn(e.curfn.Target, e.curfn.Pos(), s)
 	e.strings[s] = data
 	return data
 }
@@ -8139,7 +8146,7 @@ func (e *ssafn) SplitSlot(parent *ssa.LocalSlot, suffix string, offset int64, t 
 		return ssa.LocalSlot{N: node, Type: t, Off: parent.Off + offset}
 	}
 
-	sym := &types.Sym{Name: node.Sym().Name + suffix, Pkg: types.LocalPkg}
+	sym := &types.Sym{Name: node.Sym().Name + suffix, Pkg: e.curfn.Target.Local}
 	n := e.curfn.NewLocal(parent.N.Pos(), sym, t)
 	n.SetUsed(true)
 	n.SetEsc(ir.EscNever)
@@ -8182,17 +8189,17 @@ func (e *ssafn) UseWriteBarrier() bool {
 func (e *ssafn) Syslook(name string) *obj.LSym {
 	switch name {
 	case "goschedguarded":
-		return ir.Syms.Goschedguarded
+		return e.curfn.Target.Syms.Goschedguarded
 	case "writeBarrier":
-		return ir.Syms.WriteBarrier
+		return e.curfn.Target.Syms.WriteBarrier
 	case "wbZero":
-		return ir.Syms.WBZero
+		return e.curfn.Target.Syms.WBZero
 	case "wbMove":
-		return ir.Syms.WBMove
+		return e.curfn.Target.Syms.WBMove
 	case "cgoCheckMemmove":
-		return ir.Syms.CgoCheckMemmove
+		return e.curfn.Target.Syms.CgoCheckMemmove
 	case "cgoCheckPtrWrite":
-		return ir.Syms.CgoCheckPtrWrite
+		return e.curfn.Target.Syms.CgoCheckPtrWrite
 	}
 	e.Fatalf(src.NoXPos, "unknown Syslook func %v", name)
 	return nil
@@ -8219,15 +8226,15 @@ func clobberBase(n ir.Node) ir.Node {
 }
 
 // callTargetLSym returns the correct LSym to call 'callee' using its ABI.
-func callTargetLSym(callee *ir.Name) *obj.LSym {
+func (s *state) callTargetLSym(callee *ir.Name) *obj.LSym {
 	if callee.Func == nil {
 		// TODO(austin): This happens in case of interface method I.M from imported package.
 		// It's ABIInternal, and would be better if callee.Func was never nil and we didn't
 		// need this case.
-		return callee.Linksym()
+		return s.curfn.Target.Linksym(callee)
 	}
 
-	return callee.LinksymABI(callee.Func.ABI)
+	return s.curfn.Target.LinksymABI(callee, callee.Func.ABI)
 }
 
 // deferStructFnField is the field index of _defer.fn.

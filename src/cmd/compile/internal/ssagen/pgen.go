@@ -22,6 +22,7 @@ import (
 	"cmd/compile/internal/ssa"
 	"cmd/compile/internal/ssa/ssadebug"
 	"cmd/compile/internal/ssa/ssaop"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
@@ -306,9 +307,10 @@ func Compile(ssacompiler ssa.Compiler, fn *ir.Func, worker int, profile *pgoir.P
 	f, htmlWriter := buildssa(ssacompiler, fn, worker, inline.IsPgoHotFunc(fn, profile) || inline.HasPgoHotInline(fn))
 	// Note: check arg size to fix issue 25507.
 	if f.Frontend().(*ssafn).stksize >= maxStackSize || f.OwnAux.ArgWidth() >= maxStackSize {
-		largeStackFramesMu.Lock()
-		largeStackFrames = append(largeStackFrames, largeStack{locals: f.Frontend().(*ssafn).stksize, args: f.OwnAux.ArgWidth(), pos: fn.Pos()})
-		largeStackFramesMu.Unlock()
+		st := stateOf(fn.Target)
+		st.largeStackFramesMu.Lock()
+		st.largeStackFrames = append(st.largeStackFrames, largeStack{locals: f.Frontend().(*ssafn).stksize, args: f.OwnAux.ArgWidth(), pos: fn.Pos()})
+		st.largeStackFramesMu.Unlock()
 		return
 	}
 	pp := objw.NewProgs(fn, worker)
@@ -321,10 +323,11 @@ func Compile(ssacompiler ssa.Compiler, fn *ir.Func, worker int, profile *pgoir.P
 	// If there are any oversized stack frames,
 	// the assembler may emit inscrutable complaints about invalid instructions.
 	if pp.Text.To.Offset >= maxStackSize {
-		largeStackFramesMu.Lock()
+		st := stateOf(fn.Target)
+		st.largeStackFramesMu.Lock()
 		locals := f.Frontend().(*ssafn).stksize
-		largeStackFrames = append(largeStackFrames, largeStack{locals: locals, args: f.OwnAux.ArgWidth(), callee: pp.Text.To.Offset - locals, pos: fn.Pos()})
-		largeStackFramesMu.Unlock()
+		st.largeStackFrames = append(st.largeStackFrames, largeStack{locals: locals, args: f.OwnAux.ArgWidth(), callee: pp.Text.To.Offset - locals, pos: fn.Pos()})
+		st.largeStackFramesMu.Unlock()
 		return
 	}
 
@@ -338,20 +341,36 @@ func Compile(ssacompiler ssa.Compiler, fn *ir.Func, worker int, profile *pgoir.P
 	}
 
 	// fieldtrack must be called after pp.Flush. See issue 20014.
-	fieldtrack(pp.Text.From.Sym, fn.FieldTrack)
+	fieldtrack(fn.Target.Ctxt, pp.Text.From.Sym, fn.FieldTrack)
 }
 
-// globalMapInitLsyms records the LSym of each map.init.NNN outlined
-// map initializer function created by the compiler.
-var globalMapInitLsyms map[*obj.LSym]struct{}
+// pkgState holds what the code generator needs to know about a package.
+type pkgState struct {
+	config *ssa.Config
+
+	// globalMapInitLsyms records the LSym of each map.init.NNN outlined
+	// map initializer function created by the compiler.
+	globalMapInitLsyms map[*obj.LSym]struct{}
+
+	largeStackFramesMu sync.Mutex // protects largeStackFrames
+	largeStackFrames   []largeStack
+
+	nowritebarrierrec *nowritebarrierrecChecker // nil if not checking
+}
+
+// InitPackage sets up the state for p.
+func InitPackage(p *ir.Package) { p.Backend = new(pkgState) }
+
+func stateOf(p *ir.Package) *pkgState { return p.Backend.(*pkgState) }
 
 // RegisterMapInitLsym records "s" in the set of outlined map initializer
 // functions.
 func RegisterMapInitLsym(s *obj.LSym) {
-	if globalMapInitLsyms == nil {
-		globalMapInitLsyms = make(map[*obj.LSym]struct{})
+	st := stateOf(typecheck.Target)
+	if st.globalMapInitLsyms == nil {
+		st.globalMapInitLsyms = make(map[*obj.LSym]struct{})
 	}
-	globalMapInitLsyms[s] = struct{}{}
+	st.globalMapInitLsyms[s] = struct{}{}
 }
 
 // weakenGlobalMapInitRelocs walks through all of the relocations on a
@@ -359,6 +378,7 @@ func RegisterMapInitLsym(s *obj.LSym) {
 // outlined global map initializer functions; if it finds any such
 // relocs, it flags them as R_WEAK.
 func weakenGlobalMapInitRelocs(fn *ir.Func) {
+	globalMapInitLsyms := stateOf(fn.Target).globalMapInitLsyms
 	if globalMapInitLsyms == nil {
 		return
 	}
@@ -388,14 +408,14 @@ func StackOffset(slot ssa.LocalSlot) int32 {
 	switch n.Class {
 	case ir.PPARAM, ir.PPARAMOUT:
 		if !n.IsOutputParamInRegisters() {
-			off = n.FrameOffset() + base.Ctxt.Arch.FixedFrameSize
+			off = n.FrameOffset() + Arch.LinkArch.FixedFrameSize
 			break
 		}
 		fallthrough // PPARAMOUT in registers allocates like an AUTO
 	case ir.PAUTO:
 		off = n.FrameOffset()
-		if base.Ctxt.Arch.FixedFrameSize == 0 {
-			off -= int64(base.Ctxt.Arch.RegSize)
+		if Arch.LinkArch.FixedFrameSize == 0 {
+			off -= int64(Arch.LinkArch.RegSize)
 		}
 		if buildcfg.FramePointerEnabled {
 			off -= int64(types.PtrSize)
@@ -406,7 +426,7 @@ func StackOffset(slot ssa.LocalSlot) int32 {
 
 // fieldtrack adds R_USEFIELD relocations to fnsym to record any
 // struct fields that it used.
-func fieldtrack(fnsym *obj.LSym, tracked map[*obj.LSym]struct{}) {
+func fieldtrack(ctxt *obj.Link, fnsym *obj.LSym, tracked map[*obj.LSym]struct{}) {
 	if fnsym == nil {
 		return
 	}
@@ -420,7 +440,7 @@ func fieldtrack(fnsym *obj.LSym, tracked map[*obj.LSym]struct{}) {
 	}
 	slices.SortFunc(trackSyms, func(a, b *obj.LSym) int { return strings.Compare(a.Name, b.Name) })
 	for _, sym := range trackSyms {
-		fnsym.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_USEFIELD, Sym: sym})
+		fnsym.AddRel(ctxt, obj.Reloc{Type: objabi.R_USEFIELD, Sym: sym})
 	}
 }
 
@@ -432,12 +452,8 @@ type largeStack struct {
 	pos    src.XPos
 }
 
-var (
-	largeStackFramesMu sync.Mutex // protects largeStackFrames
-	largeStackFrames   []largeStack
-)
-
 func CheckLargeStacks() {
+	largeStackFrames := stateOf(typecheck.Target).largeStackFrames
 	// Check whether any of the functions we have compiled have gigantic stack frames.
 	sort.Slice(largeStackFrames, func(i, j int) bool {
 		return largeStackFrames[i].pos.Before(largeStackFrames[j].pos)
@@ -454,8 +470,5 @@ func CheckLargeStacks() {
 // ResetForPackage resets the state that belongs to one package, for a
 // merged compile. InitConfig resets the rest.
 func ResetForPackage() {
-	globalMapInitLsyms = nil
-	largeStackFrames = nil
-	nowritebarrierrecCheck = nil
 	ssaDumpInlined = nil
 }

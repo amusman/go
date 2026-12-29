@@ -156,7 +156,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		for _, a := range v.Block.Func.RegArgs {
 			// Pass the spill/unspill information along to the assembler, offset by size of
 			// the saved LR slot.
-			addr := ssagen.SpillSlotAddr(a, loong64.REGSP, base.Ctxt.Arch.FixedFrameSize)
+			addr := ssagen.SpillSlotAddr(a, loong64.REGSP, s.Target().Ctxt.Arch.FixedFrameSize)
 			s.FuncInfo().AddSpill(
 				obj.RegSpill{Reg: a.Reg, Addr: addr, Unspill: loadByType(a.Type, a.Reg), Spill: storeByType(a.Type, a.Reg)})
 		}
@@ -650,7 +650,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p2 := s.Prog(loong64.AMOVBU)
 		p2.From.Type = obj.TYPE_MEM
 		p2.From.Name = obj.NAME_EXTERN
-		p2.From.Sym = ir.Syms.Loong64HasLSX
+		p2.From.Sym = s.Target().Syms.Loong64HasLSX
 		p2.To.Type = obj.TYPE_REG
 		p2.To.Reg = flagReg
 
@@ -809,7 +809,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p2 := s.Prog(loong64.AMOVBU)
 		p2.From.Type = obj.TYPE_MEM
 		p2.From.Name = obj.NAME_EXTERN
-		p2.From.Sym = ir.Syms.Loong64HasLASX
+		p2.From.Sym = s.Target().Syms.Loong64HasLASX
 		p2.To.Type = obj.TYPE_REG
 		p2.To.Reg = tmpReg
 
@@ -897,7 +897,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p.To.Type = obj.TYPE_MEM
 		p.To.Name = obj.NAME_EXTERN
 		// AuxInt encodes how many buffer entries we need.
-		p.To.Sym = ir.Syms.GCWriteBarrier[v.AuxInt-1]
+		p.To.Sym = s.Target().Syms.GCWriteBarrier[v.AuxInt-1]
 
 	case ssaop.OpLOONG64LoweredPubBarrier:
 		// DBAR 0x1A
@@ -989,7 +989,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p = s.Prog(obj.ACALL)
 		p.To.Type = obj.TYPE_MEM
 		p.To.Name = obj.NAME_EXTERN
-		p.To.Sym = ir.Syms.PanicBounds
+		p.To.Sym = s.Target().Syms.PanicBounds
 
 	case ssaop.OpLOONG64LoweredAtomicLoad8, ssaop.OpLOONG64LoweredAtomicLoad32, ssaop.OpLOONG64LoweredAtomicLoad64:
 		// MOVB	(Rarg0), Rout
@@ -1273,7 +1273,7 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		// caller's SP is FixedFrameSize below the address of the first arg
 		p := s.Prog(loong64.AMOVV)
 		p.From.Type = obj.TYPE_ADDR
-		p.From.Offset = -base.Ctxt.Arch.FixedFrameSize
+		p.From.Offset = -s.Target().Ctxt.Arch.FixedFrameSize
 		p.From.Name = obj.NAME_PARAM
 		p.To.Type = obj.TYPE_REG
 		p.To.Reg = v.Reg()
@@ -1455,7 +1455,7 @@ func loadRegResult(s *ssagen.State, f *ssa.Func, t *types.Type, reg int16, n *ir
 	p := s.Prog(loadByType(t, reg))
 	p.From.Type = obj.TYPE_MEM
 	p.From.Name = obj.NAME_AUTO
-	p.From.Sym = n.Linksym()
+	p.From.Sym = s.Target().Linksym(n)
 	p.From.Offset = n.FrameOffset() + off
 	p.To.Type = obj.TYPE_REG
 	p.To.Reg = reg
@@ -1465,7 +1465,7 @@ func loadRegResult(s *ssagen.State, f *ssa.Func, t *types.Type, reg int16, n *ir
 func spillArgReg(pp *objw.Progs, p *obj.Prog, f *ssa.Func, t *types.Type, reg int16, n *ir.Name, off int64) *obj.Prog {
 	p = pp.Append(p, storeByType(t, reg), obj.TYPE_REG, reg, 0, obj.TYPE_MEM, 0, n.FrameOffset()+off)
 	p.To.Name = obj.NAME_PARAM
-	p.To.Sym = n.Linksym()
+	p.To.Sym = pp.CurFunc.Target.Linksym(n)
 	p.Pos = p.Pos.WithNotStmt()
 	return p
 }

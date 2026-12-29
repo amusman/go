@@ -12,6 +12,16 @@ import (
 	"encoding/binary"
 )
 
+// Ctxt returns a Link for functions that only write to a symbol. Any will do
+// for that, so it is always the same one, also while several packages are being
+// compiled.
+func Ctxt() *obj.Link {
+	if base.FirstCtxt != nil {
+		return base.FirstCtxt
+	}
+	return base.Ctxt // tests
+}
+
 // Uint8 writes an unsigned byte v into s at offset off,
 // and returns the next unused offset (i.e., off+1).
 func Uint8(s *obj.LSym, off int, v uint8) int {
@@ -35,7 +45,7 @@ func Uintptr(s *obj.LSym, off int, v uint64) int {
 func Uvarint(s *obj.LSym, off int, v uint64) int {
 	var buf [binary.MaxVarintLen64]byte
 	n := binary.PutUvarint(buf[:], v)
-	return int(s.WriteBytes(base.Ctxt, int64(off), buf[:n]))
+	return int(s.WriteBytes(Ctxt(), int64(off), buf[:n]))
 }
 
 func Bool(s *obj.LSym, off int, v bool) int {
@@ -52,20 +62,20 @@ func UintN(s *obj.LSym, off int, v uint64, wid int) int {
 	if off&(wid-1) != 0 {
 		base.Fatalf("duintxxLSym: misaligned: v=%d wid=%d off=%d", v, wid, off)
 	}
-	s.WriteInt(base.Ctxt, int64(off), wid, int64(v))
+	s.WriteInt(Ctxt(), int64(off), wid, int64(v))
 	return off + wid
 }
 
 func SymPtr(s *obj.LSym, off int, x *obj.LSym, xoff int) int {
 	off = int(types.RoundUp(int64(off), int64(types.PtrSize)))
-	s.WriteAddr(base.Ctxt, int64(off), types.PtrSize, x, int64(xoff))
+	s.WriteAddr(Ctxt(), int64(off), types.PtrSize, x, int64(xoff))
 	off += types.PtrSize
 	return off
 }
 
 func SymPtrWeak(s *obj.LSym, off int, x *obj.LSym, xoff int) int {
 	off = int(types.RoundUp(int64(off), int64(types.PtrSize)))
-	s.WriteWeakAddr(base.Ctxt, int64(off), types.PtrSize, x, int64(xoff))
+	s.WriteWeakAddr(Ctxt(), int64(off), types.PtrSize, x, int64(xoff))
 	off += types.PtrSize
 	return off
 }
@@ -73,25 +83,25 @@ func SymPtrWeak(s *obj.LSym, off int, x *obj.LSym, xoff int) int {
 // SymFuncPtr writes the code word stored in a function value.
 func SymFuncPtr(s *obj.LSym, off int, x *obj.LSym) int {
 	off = int(types.RoundUp(int64(off), int64(types.PtrSize)))
-	s.WriteFuncPtr(base.Ctxt, int64(off), x)
+	s.WriteFuncPtr(Ctxt(), int64(off), x)
 	return off + types.PtrSize
 }
 
 // SymFuncPtrWeak writes a weak code word stored in a function value or itab.
 func SymFuncPtrWeak(s *obj.LSym, off int, x *obj.LSym) int {
 	off = int(types.RoundUp(int64(off), int64(types.PtrSize)))
-	s.WriteWeakFuncPtr(base.Ctxt, int64(off), x)
+	s.WriteWeakFuncPtr(Ctxt(), int64(off), x)
 	return off + types.PtrSize
 }
 
 func SymPtrOff(s *obj.LSym, off int, x *obj.LSym) int {
-	s.WriteOff(base.Ctxt, int64(off), x, 0)
+	s.WriteOff(Ctxt(), int64(off), x, 0)
 	off += 4
 	return off
 }
 
 func SymPtrWeakOff(s *obj.LSym, off int, x *obj.LSym) int {
-	s.WriteWeakOff(base.Ctxt, int64(off), x, 0)
+	s.WriteWeakOff(Ctxt(), int64(off), x, 0)
 	off += 4
 	return off
 }

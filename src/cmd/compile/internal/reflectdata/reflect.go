@@ -32,18 +32,29 @@ type ptabEntry struct {
 	t *types.Type
 }
 
-// runtime interface and reflection data structures
-var (
+// state holds the runtime interface and reflection data structures of a
+// package. The workers of the code generator use them too.
+type state struct {
 	// protects signatset and signatslice
 	signatmu sync.Mutex
 	// Tracking which types need runtime type descriptor
-	signatset = make(map[*types.Type]struct{})
+	signatset map[*types.Type]struct{}
 	// Queue of types wait to be generated runtime type descriptor
 	signatslice []typeAndStr
 
-	gcsymmu  sync.Mutex // protects gcsymset and gcsymslice
-	gcsymset = make(map[*types.Type]struct{})
-)
+	gcsymmu  sync.Mutex // protects gcsymset
+	gcsymset map[*types.Type]struct{}
+}
+
+// InitPackage sets up the state for p.
+func InitPackage(p *ir.Package) {
+	p.TypeData = &state{
+		signatset: make(map[*types.Type]struct{}),
+		gcsymset:  make(map[*types.Type]struct{}),
+	}
+}
+
+func stateOf(p *ir.Package) *state { return p.TypeData.(*state) }
 
 type typeSig struct {
 	name  *types.Sym
@@ -449,9 +460,9 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 		sptr = writeType(tptr)
 	}
 
-	gcsym, onDemand, ptrdata := dgcsym(t, true, true)
+	gcsym, onDemand, ptrdata := dgcsym(typecheck.Target, t, true, true)
 	if !onDemand {
-		delete(gcsymset, t)
+		delete(stateOf(typecheck.Target).gcsymset, t)
 	}
 
 	// ../../../../reflect/type.go:/^type.rtype
@@ -522,32 +533,28 @@ func TrackSym(t *types.Type, f *types.Field) *obj.LSym {
 }
 
 func TypeSymPrefix(prefix string, t *types.Type) *types.Sym {
-	p := prefix + "." + t.LinkString()
-	s := types.TypeSymLookup(p)
+	s := types.TypeSymLookup(prefix + "." + t.LinkString())
 
 	// This function is for looking up type-related generated functions
 	// (e.g. eq and hash). Make sure they are indeed generated.
-	signatmu.Lock()
 	NeedRuntimeType(t)
-	signatmu.Unlock()
-
-	//print("algsym: %s -> %+S\n", p, s);
 
 	return s
 }
 
 func TypeSym(t *types.Type) *types.Sym {
+	checkDescribable(t)
+	NeedRuntimeType(t)
+	return types.TypeSym(t)
+}
+
+func checkDescribable(t *types.Type) {
 	if t == nil || (t.IsPtr() && t.Elem() == nil) || t.IsUntyped() {
 		base.Fatalf("TypeSym %v", t)
 	}
 	if t.Kind() == types.TFUNC && t.Recv() != nil {
 		base.Fatalf("misuse of method type: %v", t)
 	}
-	s := types.TypeSym(t)
-	signatmu.Lock()
-	NeedRuntimeType(t)
-	signatmu.Unlock()
-	return s
 }
 
 func TypeLinksymPrefix(prefix string, t *types.Type) *obj.LSym {
@@ -559,18 +566,27 @@ func TypeLinksymLookup(name string) *obj.LSym {
 }
 
 func TypeLinksym(t *types.Type) *obj.LSym {
-	lsym := TypeSym(t).Linksym()
-	setTypeInfo(lsym, t)
+	return TypeLinksymIn(typecheck.Target, t)
+}
+
+// TypeLinksymIn returns the linker symbol of the type descriptor for t in the
+// object file of p.
+func TypeLinksymIn(p *ir.Package, t *types.Type) *obj.LSym {
+	checkDescribable(t)
+	stateOf(p).needRuntimeType(t)
+	lsym := base.PkgLinksymIn(p.Ctxt, "type", types.TypeSymName(t), obj.ABI0)
+	setTypeInfo(p, lsym, t)
 	return lsym
 }
 
-func setTypeInfo(lsym *obj.LSym, t *types.Type) {
-	signatmu.Lock()
+func setTypeInfo(p *ir.Package, lsym *obj.LSym, t *types.Type) {
+	st := stateOf(p)
+	st.signatmu.Lock()
 	if lsym.Extra == nil {
 		ti := lsym.NewTypeInfo()
 		ti.Type = t
 	}
-	signatmu.Unlock()
+	st.signatmu.Unlock()
 }
 
 // TypePtrAt returns an expression that evaluates to the
@@ -593,12 +609,10 @@ func ITabLsym(typ, iface *types.Type) *obj.LSym {
 func itabLsym(typ, iface *types.Type, allowNonImplement bool) *obj.LSym {
 	s, existed := ir.Pkgs.Itab.LookupOK(typ.LinkString() + "," + iface.LinkString())
 	lsym := s.Linksym()
-	signatmu.Lock()
 	if lsym.Extra == nil {
 		ii := lsym.NewItabInfo()
 		ii.Type = typ
 	}
-	signatmu.Unlock()
 
 	if !existed {
 		writeITab(lsym, typ, iface, allowNonImplement)
@@ -727,7 +741,7 @@ func writeType(t *types.Type) *obj.LSym {
 	s.SetSiggen(true)
 
 	if !tbase.HasShape() {
-		setTypeInfo(lsym, t) // ensure lsym.Extra is set
+		setTypeInfo(typecheck.Target, lsym, t) // ensure lsym.Extra is set
 	}
 
 	if !NeedEmit(tbase) {
@@ -1020,9 +1034,15 @@ func InterfaceMethodOffset(ityp *types.Type, i int64) int64 {
 
 // NeedRuntimeType ensures that a runtime type descriptor is emitted for t.
 func NeedRuntimeType(t *types.Type) {
-	if _, ok := signatset[t]; !ok {
-		signatset[t] = struct{}{}
-		signatslice = append(signatslice, typeAndStr{t: t, short: types.TypeSymName(t), regular: t.String()})
+	stateOf(typecheck.Target).needRuntimeType(t)
+}
+
+func (st *state) needRuntimeType(t *types.Type) {
+	st.signatmu.Lock()
+	defer st.signatmu.Unlock()
+	if _, ok := st.signatset[t]; !ok {
+		st.signatset[t] = struct{}{}
+		st.signatslice = append(st.signatslice, typeAndStr{t: t, short: types.TypeSymName(t), regular: t.String()})
 	}
 }
 
@@ -1031,7 +1051,7 @@ func NeedRuntimeType(t *types.Type) {
 // we can recursively index the symbols WriteRuntimeTypes numbers using the
 // recursive writeType function.
 func ForEachRuntimeType(fn func(*types.Type)) {
-	for _, ts := range signatslice {
+	for _, ts := range stateOf(typecheck.Target).signatslice {
 		fn(ts.t)
 	}
 }
@@ -1039,8 +1059,9 @@ func ForEachRuntimeType(fn func(*types.Type)) {
 func WriteRuntimeTypes() {
 	// Process signatslice. Use a loop, as writeType adds
 	// entries to signatslice while it is being processed.
-	for len(signatslice) > 0 {
-		signats := signatslice
+	st := stateOf(typecheck.Target)
+	for len(st.signatslice) > 0 {
+		signats := st.signatslice
 		// Sort for reproducible builds.
 		slices.SortFunc(signats, typesStrCmp)
 		for _, ts := range signats {
@@ -1050,19 +1071,20 @@ func WriteRuntimeTypes() {
 				writeType(types.NewPtr(t))
 			}
 		}
-		signatslice = signatslice[len(signats):]
+		st.signatslice = st.signatslice[len(signats):]
 	}
 }
 
 func WriteGCSymbols() {
 	// Emit GC data symbols.
+	gcsymset := stateOf(typecheck.Target).gcsymset
 	gcsyms := make([]typeAndStr, 0, len(gcsymset))
 	for t := range gcsymset {
 		gcsyms = append(gcsyms, typeAndStr{t: t, short: types.TypeSymName(t), regular: t.String()})
 	}
 	slices.SortFunc(gcsyms, typesStrCmp)
 	for _, ts := range gcsyms {
-		dgcsym(ts.t, true, false)
+		dgcsym(typecheck.Target, ts.t, true, false)
 	}
 }
 
@@ -1289,15 +1311,16 @@ func typesStrCmp(a, b typeAndStr) int {
 // GC information is always a bitmask, never a gc program.
 // GCSym may be called in concurrent backend, so it does not emit the symbol
 // content.
-func GCSym(t *types.Type, onDemandAllowed bool) (lsym *obj.LSym, ptrdata int64) {
+func GCSym(p *ir.Package, t *types.Type, onDemandAllowed bool) (lsym *obj.LSym, ptrdata int64) {
 	// Record that we need to emit the GC symbol.
-	gcsymmu.Lock()
-	if _, ok := gcsymset[t]; !ok {
-		gcsymset[t] = struct{}{}
+	st := stateOf(p)
+	st.gcsymmu.Lock()
+	if _, ok := st.gcsymset[t]; !ok {
+		st.gcsymset[t] = struct{}{}
 	}
-	gcsymmu.Unlock()
+	st.gcsymmu.Unlock()
 
-	lsym, _, ptrdata = dgcsym(t, false, onDemandAllowed)
+	lsym, _, ptrdata = dgcsym(p, t, false, onDemandAllowed)
 	return
 }
 
@@ -1305,20 +1328,20 @@ func GCSym(t *types.Type, onDemandAllowed bool) (lsym *obj.LSym, ptrdata int64) 
 // with a boolean reporting whether the gc mask should be computed on demand
 // at runtime, and the ptrdata field to record in the reflect type information.
 // When write is true, it writes the symbol data.
-func dgcsym(t *types.Type, write, onDemandAllowed bool) (lsym *obj.LSym, onDemand bool, ptrdata int64) {
+func dgcsym(p *ir.Package, t *types.Type, write, onDemandAllowed bool) (lsym *obj.LSym, onDemand bool, ptrdata int64) {
 	ptrdata = types.PtrDataSize(t)
 	if !onDemandAllowed || t.TFlag()&abi.TFlagGCMaskOnDemand == 0 {
-		lsym = dgcptrmask(t, write)
+		lsym = dgcptrmask(p, t, write)
 		return
 	}
 
 	onDemand = true
-	lsym = dgcptrmaskOnDemand(t, write)
+	lsym = dgcptrmaskOnDemand(p, t, write)
 	return
 }
 
 // dgcptrmask emits and returns the symbol containing a pointer mask for type t.
-func dgcptrmask(t *types.Type, write bool) *obj.LSym {
+func dgcptrmask(pkg *ir.Package, t *types.Type, write bool) *obj.LSym {
 	// Bytes we need for the ptrmask.
 	n := (types.PtrDataSize(t)/int64(types.PtrSize) + 7) / 8
 	// Runtime wants ptrmasks padded to a multiple of uintptr in size.
@@ -1327,7 +1350,7 @@ func dgcptrmask(t *types.Type, write bool) *obj.LSym {
 	fillptrmask(t, ptrmask)
 	p := fmt.Sprintf("runtime.gcbits.%x", ptrmask)
 
-	lsym := base.Ctxt.Lookup(p)
+	lsym := pkg.Ctxt.Lookup(p)
 	if write && !lsym.OnList() {
 		for i, x := range ptrmask {
 			objw.Uint8(lsym, i, x)
@@ -1362,8 +1385,9 @@ func fillptrmask(t *types.Type, ptrmask []byte) {
 
 // dgcptrmaskOnDemand emits and returns the symbol that should be referenced by
 // the GCData field of a type, for large types.
-func dgcptrmaskOnDemand(t *types.Type, write bool) *obj.LSym {
-	lsym := TypeLinksymPrefix(".gcmask", t)
+func dgcptrmaskOnDemand(p *ir.Package, t *types.Type, write bool) *obj.LSym {
+	stateOf(p).needRuntimeType(t)
+	lsym := base.PkgLinksymIn(p.Ctxt, "type", ".gcmask."+t.LinkString(), obj.ABI0)
 	if write && !lsym.OnList() {
 		// Note: contains a pointer, but a pointer to a
 		// persistentalloc allocation. Starts with nil.
@@ -1496,7 +1520,7 @@ func MarkTypeUsedInInterface(t *types.Type, from *obj.LSym) {
 func MarkTypeSymUsedInInterface(tsym *obj.LSym, from *obj.LSym) {
 	// Emit a marker relocation. The linker will know the type is converted
 	// to an interface if "from" is reachable.
-	from.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_USEIFACE, Sym: tsym})
+	from.AddRel(objw.Ctxt(), obj.Reloc{Type: objabi.R_USEIFACE, Sym: tsym})
 }
 
 // MarkUsedIfaceMethod marks that an interface method is used in the current
@@ -1547,10 +1571,7 @@ func MarkUsedIfaceMethod(curfunc *ir.Func, n *ir.CallExpr) {
 // ResetForPackage resets the state that belongs to one package, for a
 // merged compile.
 func ResetForPackage() {
-	clear(signatset)
-	signatslice = nil
 	ir.Pkgs.Itab.Syms = make(map[string]*types.Sym) // itabLsym writes new symbols only
-	clear(gcsymset)
 	dnameCount = 0
 	memhashvarlen = nil
 	memequalvarlen = nil

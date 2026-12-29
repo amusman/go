@@ -100,6 +100,7 @@ type Func struct {
 	FieldTrack map[*obj.LSym]struct{}
 	DebugInfo  any
 	LSym       *obj.LSym // Linker object in this function's native ABI (Func.ABI)
+	Target     *Package  // package whose object file gets the function; set before walk
 
 	Inl *Inline
 

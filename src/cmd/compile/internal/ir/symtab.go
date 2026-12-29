@@ -9,10 +9,11 @@ import (
 	"cmd/internal/obj"
 )
 
-// Syms holds known symbols.
-var Syms symsStruct
+// Syms holds known symbols, for the package that the frontend is working on.
+var Syms = new(SymsStruct)
 
-type symsStruct struct {
+// A SymsStruct holds known linker symbols.
+type SymsStruct struct {
 	AssertE2I                 *obj.LSym
 	AssertE2I2                *obj.LSym
 	Asanread                  *obj.LSym

@@ -27,13 +27,14 @@ import (
 	"cmd/internal/src"
 )
 
-func Info(ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (scopes []dwarf.Scope, inlcalls dwarf.InlCalls) {
+// Info returns the scopes and inlined calls of curfn, for the object file of pkg.
+func Info(pkg *ir.Package, ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (scopes []dwarf.Scope, inlcalls dwarf.InlCalls) {
 	fn := curfn.(*ir.Func)
 
 	if fn.Nname != nil {
-		expect := fn.Linksym()
+		expect := pkg.Linksym(fn.Nname)
 		if fnsym.ABI() == obj.ABI0 {
-			expect = fn.LinksymABI(obj.ABI0)
+			expect = pkg.LinksymABI(fn.Nname, obj.ABI0)
 		}
 		if fnsym != expect {
 			base.Fatalf("unexpected fnsym: %v != %v", fnsym, expect)
@@ -103,7 +104,7 @@ func Info(ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (s
 				// spill locations, so not a huge deal.
 				continue
 			}
-			fnsym.Func().RecordAutoType(reflectdata.TypeLinksym(n.Type()))
+			fnsym.Func().RecordAutoType(reflectdata.TypeLinksymIn(pkg, n.Type()))
 		}
 	}
 
@@ -123,7 +124,7 @@ func Info(ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (s
 		}
 	}
 
-	decls, dwarfVars := createDwarfVars(fnsym, isODCLFUNC, fn, apdecls, closureVars)
+	decls, dwarfVars := createDwarfVars(pkg, fnsym, isODCLFUNC, fn, apdecls, closureVars)
 
 	// For each type referenced by the functions auto vars but not
 	// already referenced by a dwarf var, attach an R_USETYPE relocation to
@@ -159,12 +160,12 @@ func Info(ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (s
 	var varScopes []ir.ScopeID
 	for _, decl := range decls {
 		pos := declPos(decl)
-		varScopes = append(varScopes, findScope(fn.Marks, pos))
+		varScopes = append(varScopes, findScope(pkg, fn.Marks, pos))
 	}
 
-	scopes = assembleScopes(fnsym, fn, dwarfVars, varScopes)
+	scopes = assembleScopes(pkg, fnsym, fn, dwarfVars, varScopes)
 	if base.Flag.GenDwarfInl > 0 {
-		inlcalls = assembleInlines(fnsym, dwarfVars)
+		inlcalls = assembleInlines(pkg, fnsym, dwarfVars)
 	}
 	return scopes, inlcalls
 }
@@ -175,7 +176,7 @@ func declPos(decl *ir.Name) src.XPos {
 
 // createDwarfVars process fn, returning a list of DWARF variables and the
 // Nodes they represent.
-func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir.Name, closureVars map[*ir.Name]int64) ([]*ir.Name, []*dwarf.Var) {
+func createDwarfVars(pkg *ir.Package, fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir.Name, closureVars map[*ir.Name]int64) ([]*ir.Name, []*dwarf.Var) {
 	// Collect a raw list of DWARF vars.
 	var vars []*dwarf.Var
 	var decls []*ir.Name
@@ -215,7 +216,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 		}
 		if canUseComplex {
 			if vid, ok := varIDMap[n]; ok {
-				if dvar := createComplexVar(fnsym, fn, vid, closureVars); dvar != nil {
+				if dvar := createComplexVar(pkg, fnsym, fn, vid, closureVars); dvar != nil {
 					decls = append(decls, n)
 					vars = append(vars, dvar)
 					markVarSeen(n, vid)
@@ -225,7 +226,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 		}
 		seen[n] = true
 		decls = append(decls, n)
-		vars = append(vars, createSimpleVar(fnsym, n, closureVars))
+		vars = append(vars, createSimpleVar(pkg, fnsym, n, closureVars))
 	}
 
 	// Add SSA-tracked vars not in apDecls.
@@ -237,7 +238,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 			if !shouldEmitDwarfVar(n) {
 				continue
 			}
-			if dvar := createComplexVar(fnsym, fn, ssa.VarID(i), closureVars); dvar != nil {
+			if dvar := createComplexVar(pkg, fnsym, fn, ssa.VarID(i), closureVars); dvar != nil {
 				decls = append(decls, n)
 				vars = append(vars, dvar)
 				markVarSeen(n, ssa.VarID(i))
@@ -257,7 +258,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 			// use createSimpleVar, which would invent a location for them.
 			if n.InlLocal() || n.InlFormal() {
 				decls = append(decls, n)
-				vars = append(vars, createConservativeVar(fnsym, fn, n, closureVars))
+				vars = append(vars, createConservativeVar(pkg, fnsym, fn, n, closureVars))
 				seen[n] = true
 				continue
 			}
@@ -267,9 +268,9 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 			types.CalcSize(n.Type())
 			if n.Type().Size() == 0 {
 				decls = append(decls, n)
-				vars = append(vars, createSimpleVar(fnsym, n, closureVars))
+				vars = append(vars, createSimpleVar(pkg, fnsym, n, closureVars))
 				vars[len(vars)-1].StackOffset = 0
-				fnsym.Func().RecordAutoType(reflectdata.TypeLinksym(n.Type()))
+				fnsym.Func().RecordAutoType(reflectdata.TypeLinksymIn(pkg, n.Type()))
 				seen[n] = true
 			}
 		}
@@ -279,7 +280,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 	// collect additional declarations that may not be in apDecls.
 	dcl := apDecls
 	if fnsym.WasInlined() {
-		dcl = preInliningDcls(fnsym)
+		dcl = preInliningDcls(pkg, fnsym)
 	} else if debug != nil {
 		// The backend's stackframe pass prunes away entries from the
 		// fn's Dcl list, including PARAMOUT nodes that correspond to
@@ -310,7 +311,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 		seen[n] = true
 		if canUseComplex {
 			if vid, ok := varIDMap[n]; ok {
-				if dvar := createComplexVar(fnsym, fn, vid, closureVars); dvar != nil {
+				if dvar := createComplexVar(pkg, fnsym, fn, vid, closureVars); dvar != nil {
 					decls = append(decls, n)
 					vars = append(vars, dvar)
 					continue
@@ -319,11 +320,11 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 		}
 		if n.Class == ir.PPARAM && !ssa.CanSSA(n.Type()) {
 			decls = append(decls, n)
-			vars = append(vars, createSimpleVar(fnsym, n, closureVars))
+			vars = append(vars, createSimpleVar(pkg, fnsym, n, closureVars))
 			continue
 		}
 		decls = append(decls, n)
-		vars = append(vars, createConservativeVar(fnsym, fn, n, closureVars))
+		vars = append(vars, createConservativeVar(pkg, fnsym, fn, n, closureVars))
 	}
 
 	// Sort decls and vars.
@@ -339,7 +340,7 @@ func createDwarfVars(fnsym *obj.LSym, complexOK bool, fn *ir.Func, apDecls []*ir
 // information to reliably report its contents."
 // For heap-escaped variables, a location list is created that describes
 // dereferencing the pointer at the stack offset.
-func createConservativeVar(fnsym *obj.LSym, fn *ir.Func, n *ir.Name, closureVars map[*ir.Name]int64) *dwarf.Var {
+func createConservativeVar(pkg *ir.Package, fnsym *obj.LSym, fn *ir.Func, n *ir.Name, closureVars map[*ir.Name]int64) *dwarf.Var {
 	typename := dwarf.InfoPrefix + types.TypeSymName(n.Type())
 	tag := dwarf.DW_TAG_variable
 	isReturnValue := (n.Class == ir.PPARAMOUT)
@@ -349,20 +350,20 @@ func createConservativeVar(fnsym *obj.LSym, fn *ir.Func, n *ir.Name, closureVars
 	inlIndex := 0
 	if base.Flag.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
-			inlIndex = posInlIndex(n.Pos()) + 1
+			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
 				tag = dwarf.DW_TAG_formal_parameter
 			}
 		}
 	}
-	declpos := base.Ctxt.InnermostPos(n.Pos())
+	declpos := pkg.Ctxt.InnermostPos(n.Pos())
 	dvar := &dwarf.Var{
 		Name:          n.Sym().Name,
 		IsReturnValue: isReturnValue,
 		Tag:           tag,
 		WithLoclist:   true,
 		StackOffset:   int32(n.FrameOffset()),
-		Type:          base.Ctxt.Lookup(typename),
+		Type:          pkg.Ctxt.Lookup(typename),
 		DeclFile:      declpos.RelFilename(),
 		DeclLine:      declpos.RelLine(),
 		DeclCol:       declpos.RelCol(),
@@ -371,7 +372,7 @@ func createConservativeVar(fnsym *obj.LSym, fn *ir.Func, n *ir.Name, closureVars
 		DictIndex:     n.DictIndex,
 		ClosureOffset: closureOffset(n, closureVars),
 	}
-	if base.Ctxt.Flag_locationlists && n.Esc() == ir.EscHeap && n.Heapaddr != nil {
+	if pkg.Ctxt.Flag_locationlists && n.Esc() == ir.EscHeap && n.Heapaddr != nil {
 		// The variable was promoted to the heap and has a known heap
 		// address, so describe its location by dereferencing the pointer
 		// stored at its stack offset. A heap-escaped variable may have no
@@ -380,13 +381,13 @@ func createConservativeVar(fnsym *obj.LSym, fn *ir.Func, n *ir.Name, closureVars
 		// declaration and never allocates the address. In that case fall
 		// through and emit a conservative variable with no location list.
 		debug := fn.DebugInfo.(*ssadebug.FuncDebug)
-		list := createHeapDerefLocationList(n, debug.EntryID)
+		list := createHeapDerefLocationList(pkg, n, debug.EntryID)
 		dvar.PutLocationList = func(listSym, startPC dwarf.Sym) {
-			debug.PutLocationList(list, base.Ctxt, listSym.(*obj.LSym), startPC.(*obj.LSym))
+			debug.PutLocationList(list, pkg.Ctxt, listSym.(*obj.LSym), startPC.(*obj.LSym))
 		}
 	}
 	// Record go type to ensure that it gets emitted by the linker.
-	fnsym.Func().RecordAutoType(reflectdata.TypeLinksym(n.Type()))
+	fnsym.Func().RecordAutoType(reflectdata.TypeLinksymIn(pkg, n.Type()))
 	return dvar
 }
 
@@ -445,8 +446,8 @@ func (v varsAndDecls) Swap(i, j int) {
 // function that is not local to the package being compiled, then the
 // names of the variables may have been "versioned" to avoid conflicts
 // with local vars; disregard this versioning when sorting.
-func preInliningDcls(fnsym *obj.LSym) []*ir.Name {
-	fn := base.Ctxt.DwFixups.GetPrecursorFunc(fnsym).(*ir.Func)
+func preInliningDcls(pkg *ir.Package, fnsym *obj.LSym) []*ir.Name {
+	fn := pkg.Ctxt.DwFixups.GetPrecursorFunc(fnsym).(*ir.Func)
 	var rdcl []*ir.Name
 	for _, n := range fn.Inl.Dcl {
 		if n.Sym().Name[0] == '.' || !shouldEmitDwarfVarSafe(n) {
@@ -457,14 +458,14 @@ func preInliningDcls(fnsym *obj.LSym) []*ir.Name {
 	return rdcl
 }
 
-func createSimpleVar(fnsym *obj.LSym, n *ir.Name, closureVars map[*ir.Name]int64) *dwarf.Var {
+func createSimpleVar(pkg *ir.Package, fnsym *obj.LSym, n *ir.Name, closureVars map[*ir.Name]int64) *dwarf.Var {
 	var tag int
 	var offs int64
 
 	localAutoOffset := func() int64 {
 		offs = n.FrameOffset()
-		if base.Ctxt.Arch.FixedFrameSize == 0 {
-			offs -= int64(base.Ctxt.Arch.RegSize)
+		if pkg.Ctxt.Arch.FixedFrameSize == 0 {
+			offs -= int64(pkg.Ctxt.Arch.RegSize)
 		}
 		if buildcfg.FramePointerEnabled {
 			offs -= int64(types.PtrSize)
@@ -481,7 +482,7 @@ func createSimpleVar(fnsym *obj.LSym, n *ir.Name, closureVars map[*ir.Name]int64
 		if n.IsOutputParamInRegisters() {
 			offs = localAutoOffset()
 		} else {
-			offs = n.FrameOffset() + base.Ctxt.Arch.FixedFrameSize
+			offs = n.FrameOffset() + pkg.Ctxt.Arch.FixedFrameSize
 		}
 
 	default:
@@ -489,24 +490,24 @@ func createSimpleVar(fnsym *obj.LSym, n *ir.Name, closureVars map[*ir.Name]int64
 	}
 
 	typename := dwarf.InfoPrefix + types.TypeSymName(n.Type())
-	delete(fnsym.Func().Autot, reflectdata.TypeLinksym(n.Type()))
+	delete(fnsym.Func().Autot, reflectdata.TypeLinksymIn(pkg, n.Type()))
 	inlIndex := 0
 	if base.Flag.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
-			inlIndex = posInlIndex(n.Pos()) + 1
+			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
 				tag = dwarf.DW_TAG_formal_parameter
 			}
 		}
 	}
-	declpos := base.Ctxt.InnermostPos(declPos(n))
+	declpos := pkg.Ctxt.InnermostPos(declPos(n))
 	return &dwarf.Var{
 		Name:          n.Sym().Name,
 		IsReturnValue: n.Class == ir.PPARAMOUT,
 		IsInlFormal:   n.InlFormal(),
 		Tag:           tag,
 		StackOffset:   int32(offs),
-		Type:          base.Ctxt.Lookup(typename),
+		Type:          pkg.Ctxt.Lookup(typename),
 		DeclFile:      declpos.RelFilename(),
 		DeclLine:      declpos.RelLine(),
 		DeclCol:       declpos.RelCol(),
@@ -518,7 +519,7 @@ func createSimpleVar(fnsym *obj.LSym, n *ir.Name, closureVars map[*ir.Name]int64
 }
 
 // createComplexVar builds a single DWARF variable entry and location list.
-func createComplexVar(fnsym *obj.LSym, fn *ir.Func, varID ssa.VarID, closureVars map[*ir.Name]int64) *dwarf.Var {
+func createComplexVar(pkg *ir.Package, fnsym *obj.LSym, fn *ir.Func, varID ssa.VarID, closureVars map[*ir.Name]int64) *dwarf.Var {
 	debug := fn.DebugInfo.(*ssadebug.FuncDebug)
 	n := debug.Vars[varID]
 
@@ -532,26 +533,26 @@ func createComplexVar(fnsym *obj.LSym, fn *ir.Func, varID ssa.VarID, closureVars
 		return nil
 	}
 
-	gotype := reflectdata.TypeLinksym(n.Type())
+	gotype := reflectdata.TypeLinksymIn(pkg, n.Type())
 	delete(fnsym.Func().Autot, gotype)
 	typename := dwarf.InfoPrefix + gotype.Name[len("type:"):]
 	inlIndex := 0
 	if base.Flag.GenDwarfInl > 1 {
 		if n.InlFormal() || n.InlLocal() {
-			inlIndex = posInlIndex(n.Pos()) + 1
+			inlIndex = posInlIndex(pkg, n.Pos()) + 1
 			if n.InlFormal() {
 				tag = dwarf.DW_TAG_formal_parameter
 			}
 		}
 	}
-	declpos := base.Ctxt.InnermostPos(n.Pos())
+	declpos := pkg.Ctxt.InnermostPos(n.Pos())
 	dvar := &dwarf.Var{
 		Name:          n.Sym().Name,
 		IsReturnValue: n.Class == ir.PPARAMOUT,
 		IsInlFormal:   n.InlFormal(),
 		Tag:           tag,
 		WithLoclist:   true,
-		Type:          base.Ctxt.Lookup(typename),
+		Type:          pkg.Ctxt.Lookup(typename),
 		// The stack offset is used as a sorting key, so for decomposed
 		// variables just give it the first one. It's not used otherwise.
 		// This won't work well if the first slot hasn't been assigned a stack
@@ -568,7 +569,7 @@ func createComplexVar(fnsym *obj.LSym, fn *ir.Func, varID ssa.VarID, closureVars
 	list := debug.LocationLists[varID]
 	if len(list) != 0 {
 		dvar.PutLocationList = func(listSym, startPC dwarf.Sym) {
-			debug.PutLocationList(list, base.Ctxt, listSym.(*obj.LSym), startPC.(*obj.LSym))
+			debug.PutLocationList(list, pkg.Ctxt, listSym.(*obj.LSym), startPC.(*obj.LSym))
 		}
 	}
 	return dvar
@@ -576,11 +577,11 @@ func createComplexVar(fnsym *obj.LSym, fn *ir.Func, varID ssa.VarID, closureVars
 
 // createHeapDerefLocationList creates a location list for a heap-escaped variable
 // that describes "dereference pointer at stack offset"
-func createHeapDerefLocationList(n *ir.Name, entryID ssa.ID) []ssa.LocListEntry {
+func createHeapDerefLocationList(pkg *ir.Package, n *ir.Name, entryID ssa.ID) []ssa.LocListEntry {
 	// Get the stack offset where the heap pointer is stored
 	heapPtrOffset := n.Heapaddr.FrameOffset()
-	if base.Ctxt.Arch.FixedFrameSize == 0 {
-		heapPtrOffset -= int64(base.Ctxt.Arch.RegSize)
+	if pkg.Ctxt.Arch.FixedFrameSize == 0 {
+		heapPtrOffset -= int64(pkg.Ctxt.Arch.RegSize)
 	}
 	if buildcfg.FramePointerEnabled {
 		heapPtrOffset -= int64(types.PtrSize)

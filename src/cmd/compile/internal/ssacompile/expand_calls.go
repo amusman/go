@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"cmd/compile/internal/abi"
-	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ssa"
 	"cmd/compile/internal/ssa/block"
@@ -966,6 +965,6 @@ func (x *expandState) invalidateRecursively(a *ssa.Value) {
 	}
 	lost := a.InvalidateRecursively()
 	if x.debug&1 != 0 && lost { // For odd values of x.debug, do this.
-		x.Printf("Lost statement marker in %s on former %s\n", base.Ctxt.Pkgpath+"."+x.f.Name, s)
+		x.Printf("Lost statement marker in %s on former %s\n", x.f.Config.Ctxt.Pkgpath+"."+x.f.Name, s)
 	}
 }

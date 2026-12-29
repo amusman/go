@@ -1285,7 +1285,7 @@ func LogRule(s string) {
 }
 
 func MakeJumpTableSym(b *Block) *obj.LSym {
-	s := base.Ctxt.Lookup(fmt.Sprintf("%s.jump%d", b.Func.Fe.Func().LSym.Name, b.ID))
+	s := b.Func.Fe.Func().Target.Ctxt.Lookup(fmt.Sprintf("%s.jump%d", b.Func.Fe.Func().LSym.Name, b.ID))
 	// The jump table symbol is accessed only from the function symbol.
 	s.Set(obj.AttrStatic, true)
 	return s
@@ -1708,3 +1708,6 @@ func GetLoong64BSTRPICKVAuxInt(n uint64) int64 {
 
 	return int64((msb << 6) | lsb)
 }
+
+// Zerobase returns the symbol runtime.zerobase for the function that v is in.
+func Zerobase(v *Value) *obj.LSym { return v.Block.Func.Fe.Func().Target.Syms.Zerobase }

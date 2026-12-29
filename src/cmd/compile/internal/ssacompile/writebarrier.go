@@ -452,7 +452,7 @@ func writebarrier(f *ssa.Func) {
 			}
 			switch w.Op {
 			case ssaop.OpZeroWB:
-				typ := reflectdata.TypeLinksym(w.Aux.(*types.Type))
+				typ := reflectdata.TypeLinksymIn(f.Fe.Func().Target, w.Aux.(*types.Type))
 				// zeroWB(&typ, dst)
 				taddr := b.NewValue1A(pos, ssaop.OpAddr, b.Func.Config.Types.Uintptr, typ, sb)
 				memThen = wbcall(pos, bThen, wbZero, sp, memThen, taddr, dst)
@@ -468,7 +468,7 @@ func writebarrier(f *ssa.Func) {
 						}
 					}
 				}
-				typ := reflectdata.TypeLinksym(w.Aux.(*types.Type))
+				typ := reflectdata.TypeLinksymIn(f.Fe.Func().Target, w.Aux.(*types.Type))
 				// moveWB(&typ, dst, src)
 				taddr := b.NewValue1A(pos, ssaop.OpAddr, b.Func.Config.Types.Uintptr, typ, sb)
 				memThen = wbcall(pos, bThen, wbMove, sp, memThen, taddr, dst, src)
@@ -514,7 +514,7 @@ func writebarrier(f *ssa.Func) {
 				}
 				if buildcfg.Experiment.CgoCheck2 {
 					// Issue cgo checking code.
-					typ := reflectdata.TypeLinksym(w.Aux.(*types.Type))
+					typ := reflectdata.TypeLinksymIn(f.Fe.Func().Target, w.Aux.(*types.Type))
 					taddr := b.NewValue1A(pos, ssaop.OpAddr, b.Func.Config.Types.Uintptr, typ, sb)
 					mem = wbcall(pos, bEnd, cgoCheckMemmove, sp, mem, taddr, dst, src)
 				}

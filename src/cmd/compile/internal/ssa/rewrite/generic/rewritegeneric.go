@@ -6,7 +6,6 @@ import "math"
 import "math/bits"
 import "cmd/internal/obj"
 import "cmd/compile/internal/types"
-import "cmd/compile/internal/ir"
 import "cmd/compile/internal/ssa/block"
 import "cmd/compile/internal/ssa/ssaop"
 import "cmd/compile/internal/ssa"
@@ -36760,7 +36759,7 @@ func rewriteValue_OpStaticLECall(v *ssa.Value) bool {
 	}
 	// match: (StaticLECall {callAux} _ (Const64 [0]) (Const64 [0]) mem)
 	// cond: ssa.IsSameCall(callAux, "runtime.makeslice")
-	// result: (MakeResult (Addr <v.Type.FieldType(0)> {ir.Syms.Zerobase} (SB)) mem)
+	// result: (MakeResult (Addr <v.Type.FieldType(0)> {ssa.Zerobase(v)} (SB)) mem)
 	for {
 		if len(v.Args) != 4 {
 			break
@@ -36777,7 +36776,7 @@ func rewriteValue_OpStaticLECall(v *ssa.Value) bool {
 		}
 		v.Reset(ssaop.OpMakeResult)
 		v0 := b.NewValue0(v.Pos, ssaop.OpAddr, v.Type.FieldType(0))
-		v0.Aux = ssa.SymToAux(ir.Syms.Zerobase)
+		v0.Aux = ssa.SymToAux(ssa.Zerobase(v))
 		v1 := b.NewValue0(v.Pos, ssaop.OpSB, typ.Uintptr)
 		v0.AddArg(v1)
 		v.AddArg2(v0, mem)
@@ -36785,7 +36784,7 @@ func rewriteValue_OpStaticLECall(v *ssa.Value) bool {
 	}
 	// match: (StaticLECall {callAux} _ (Const32 [0]) (Const32 [0]) mem)
 	// cond: ssa.IsSameCall(callAux, "runtime.makeslice")
-	// result: (MakeResult (Addr <v.Type.FieldType(0)> {ir.Syms.Zerobase} (SB)) mem)
+	// result: (MakeResult (Addr <v.Type.FieldType(0)> {ssa.Zerobase(v)} (SB)) mem)
 	for {
 		if len(v.Args) != 4 {
 			break
@@ -36802,7 +36801,7 @@ func rewriteValue_OpStaticLECall(v *ssa.Value) bool {
 		}
 		v.Reset(ssaop.OpMakeResult)
 		v0 := b.NewValue0(v.Pos, ssaop.OpAddr, v.Type.FieldType(0))
-		v0.Aux = ssa.SymToAux(ir.Syms.Zerobase)
+		v0.Aux = ssa.SymToAux(ssa.Zerobase(v))
 		v1 := b.NewValue0(v.Pos, ssaop.OpSB, typ.Uintptr)
 		v0.AddArg(v1)
 		v.AddArg2(v0, mem)

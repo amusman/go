@@ -21,7 +21,11 @@ var ReservedImports = map[string]bool{
 	"type": true,
 }
 
+// Ctxt belongs to the package that the frontend is working on.
 var Ctxt *obj.Link
+
+// FirstCtxt is the first value of Ctxt.
+var FirstCtxt *obj.Link
 
 // TODO(mdempsky): These should probably be obj.Link methods.
 
@@ -29,25 +33,35 @@ var Ctxt *obj.Link
 // package prefix. For user packages, prefix should be the package
 // path encoded with objabi.PathToPrefix.
 func PkgLinksym(prefix, name string, abi obj.ABI) *obj.LSym {
+	return PkgLinksymIn(Ctxt, prefix, name, abi)
+}
+
+// PkgLinksymIn is like PkgLinksym, but for the object file of ctxt.
+func PkgLinksymIn(ctxt *obj.Link, prefix, name string, abi obj.ABI) *obj.LSym {
 	if name == "_" {
 		// TODO(mdempsky): Cleanup callers and Fatalf instead.
-		return linksym(prefix, "_", abi)
+		return linksym(ctxt, prefix, "_", abi)
 	}
 	sep := "."
 	if ReservedImports[prefix] {
 		sep = ":"
 	}
-	return linksym(prefix, prefix+sep+name, abi)
+	return linksym(ctxt, prefix, prefix+sep+name, abi)
 }
 
 // Linkname returns the linker symbol for the given name as it might
 // appear within a //go:linkname directive.
 func Linkname(name string, abi obj.ABI) *obj.LSym {
-	return linksym("_", name, abi)
+	return LinknameIn(Ctxt, name, abi)
+}
+
+// LinknameIn is like Linkname, but for the object file of ctxt.
+func LinknameIn(ctxt *obj.Link, name string, abi obj.ABI) *obj.LSym {
+	return linksym(ctxt, "_", name, abi)
 }
 
 // linksym is an internal helper function for implementing the above
 // exported APIs.
-func linksym(pkg, name string, abi obj.ABI) *obj.LSym {
-	return Ctxt.LookupABIInit(name, abi, func(r *obj.LSym) { r.Pkg = pkg })
+func linksym(ctxt *obj.Link, pkg, name string, abi obj.ABI) *obj.LSym {
+	return ctxt.LookupABIInit(name, abi, func(r *obj.LSym) { r.Pkg = pkg })
 }

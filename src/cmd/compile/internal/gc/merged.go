@@ -120,8 +120,6 @@ func resetForPackage(path string) {
 	ctxt.Pathname = old.Pathname
 	ctxt.DiagFunc = old.DiagFunc
 	ctxt.DiagFlush = old.DiagFlush
-	ctxt.DebugInfo = old.DebugInfo
-	ctxt.GenAbstractFunc = old.GenAbstractFunc
 	ctxt.UseBASEntries = old.UseBASEntries
 	// Positions are part of the shared declarations. Only one Link is in
 	// use at a time, so they can hand on the table.
@@ -145,7 +143,7 @@ func resetForPackage(path string) {
 
 	types.ResetForPackage()
 	types.LocalPkg = types.NewPkg(path, "")
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = newPackage()
 
 	recordFlags()
 

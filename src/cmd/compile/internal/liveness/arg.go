@@ -315,7 +315,7 @@ func (lv *argLiveness) emit() *obj.LSym {
 
 	idx2off := make([]int, len(livenessMaps))
 
-	lsym := base.Ctxt.Lookup(lv.fn.LSym.Name + ".argliveinfo")
+	lsym := lv.fn.Target.Ctxt.Lookup(lv.fn.LSym.Name + ".argliveinfo")
 	lsym.Set(obj.AttrContentAddressable, true)
 	lsym.Align = 1
 

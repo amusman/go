@@ -71,26 +71,32 @@ func (sym *Sym) IsBlank() bool {
 // higher-level abstraction that directly returns the linker symbol
 // for a named object. For example, reflectdata.TypeLinksym(t) instead
 // of reflectdata.TypeSym(t).Linksym().
-func (sym *Sym) Linksym() *obj.LSym {
+func (sym *Sym) Linksym() *obj.LSym { return sym.LinksymIn(base.Ctxt) }
+
+// LinksymIn is like Linksym, but for the object file of ctxt.
+func (sym *Sym) LinksymIn(ctxt *obj.Link) *obj.LSym {
 	abi := obj.ABI0
 	if sym.Func() {
 		abi = obj.ABIInternal
 	}
-	return sym.LinksymABI(abi)
+	return sym.LinksymABIIn(ctxt, abi)
 }
 
 // Deprecated: This method should not be used directly. Instead, use a
 // higher-level abstraction that directly returns the linker symbol
 // for a named object. For example, (*ir.Name).LinksymABI(abi) instead
 // of (*ir.Name).Sym().LinksymABI(abi).
-func (sym *Sym) LinksymABI(abi obj.ABI) *obj.LSym {
+func (sym *Sym) LinksymABI(abi obj.ABI) *obj.LSym { return sym.LinksymABIIn(base.Ctxt, abi) }
+
+// LinksymABIIn is like LinksymABI, but for the object file of ctxt.
+func (sym *Sym) LinksymABIIn(ctxt *obj.Link, abi obj.ABI) *obj.LSym {
 	if sym == nil {
 		base.Fatalf("nil symbol")
 	}
 	if sym.Linkname != "" {
-		return base.Linkname(sym.Linkname, abi)
+		return base.LinknameIn(ctxt, sym.Linkname, abi)
 	}
-	return base.PkgLinksym(sym.Pkg.Prefix, sym.Name, abi)
+	return base.PkgLinksymIn(ctxt, sym.Pkg.Prefix, sym.Name, abi)
 }
 
 // CompareSyms return the ordering of a and b, as for [cmp.Compare].

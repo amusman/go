@@ -7,6 +7,7 @@ package dwarfgen
 import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/internal/src"
 )
 
@@ -28,7 +29,7 @@ func (m *ScopeMarker) checkPos(pos src.XPos) ir.ScopeID {
 	}
 
 	last := &m.marks[len(m.marks)-1]
-	if xposBefore(pos, last.Pos) {
+	if xposBefore(typecheck.Target, pos, last.Pos) {
 		base.FatalfAt(pos, "non-monotonic scope positions\n\t%v: previous scope position", base.FmtPos(last.Pos))
 	}
 	return last.Scope

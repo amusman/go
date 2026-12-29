@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"go/constant"
 	"internal/types/errors"
-	"sync"
 )
 
 // Object represents an ir.Node, but without needing to import cmd/compile/internal/ir,
@@ -1968,10 +1967,7 @@ func TypeSym(t *Type) *Sym {
 }
 
 func TypeSymLookup(name string) *Sym {
-	typepkgmu.Lock()
-	s := typepkg.Lookup(name)
-	typepkgmu.Unlock()
-	return s
+	return typepkg.Lookup(name)
 }
 
 func TypeSymName(t *Type) string {
@@ -1979,11 +1975,8 @@ func TypeSymName(t *Type) string {
 }
 
 // Fake package for runtime type info (headers)
-// Don't access directly, use typeLookup below.
-var (
-	typepkgmu sync.Mutex // protects typepkg lookups
-	typepkg   = NewPkg("type", "type")
-)
+// Don't access directly, use TypeSymLookup. Its symbols are for the frontend.
+var typepkg = NewPkg("type", "type")
 
 var SimType [NTYPE]Kind
 

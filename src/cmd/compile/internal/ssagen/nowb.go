@@ -17,17 +17,16 @@ import (
 )
 
 func EnableNoWriteBarrierRecCheck() {
-	nowritebarrierrecCheck = newNowritebarrierrecChecker()
+	stateOf(typecheck.Target).nowritebarrierrec = newNowritebarrierrecChecker()
 }
 
 func NoWriteBarrierRecCheck() {
 	// Write barriers are now known. Check the
 	// call graph.
-	nowritebarrierrecCheck.check()
-	nowritebarrierrecCheck = nil
+	st := stateOf(typecheck.Target)
+	st.nowritebarrierrec.check()
+	st.nowritebarrierrec = nil
 }
-
-var nowritebarrierrecCheck *nowritebarrierrecChecker
 
 type nowritebarrierrecChecker struct {
 	// extraCalls contains extra function calls that may not be

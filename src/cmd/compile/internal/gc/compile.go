@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/ssacompile"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
@@ -31,6 +32,7 @@ var (
 )
 
 func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
+	fn.Target = typecheck.Target
 	if ir.FuncName(fn) == "_" {
 		// Skip compiling blank functions.
 		// Frontend already reported any spec-mandated errors (#29870).
@@ -99,6 +101,8 @@ func needsIntrinsicBody(fn *ir.Func, symABIs *ssagen.SymABIs) bool {
 // prepareFunc handles any remaining frontend compilation tasks that
 // aren't yet safe to perform concurrently.
 func prepareFunc(fn *ir.Func) {
+	fn.Target = typecheck.Target
+
 	// Set up the function's LSym early to avoid data races with the assemblers.
 	// Do this before walk, as walk needs the LSym to set attributes/relocations
 	// (e.g. in MarkTypeUsedInInterface).

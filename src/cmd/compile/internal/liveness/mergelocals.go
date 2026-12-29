@@ -399,7 +399,7 @@ func (cs *cstate) dumpFunc() {
 	for k, b := range cs.f.Blocks {
 		fmt.Fprintf(os.Stderr, "b%d:\n", k)
 		for _, v := range b.Values {
-			pos := base.Ctxt.PosTable.Pos(v.Pos)
+			pos := cs.fn.Target.Ctxt.PosTable.Pos(v.Pos)
 			fmt.Fprintf(os.Stderr, "=-= %d L%d|C%d %s\n", ii, pos.RelLine(), pos.RelCol(), v.LongString())
 			ii++
 		}

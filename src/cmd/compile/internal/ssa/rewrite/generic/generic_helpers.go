@@ -545,11 +545,11 @@ func rewriteFixedLoad(v *ssa.Value, sym ssa.Sym, sb *ssa.Value, off int64) *ssa.
 					// That information is currently recorded in relocations in the dictionary,
 					// but if we perform this load at compile time then the dictionary
 					// might be dead.
-					reflectdata.MarkTypeSymUsedInInterface(r.Sym, f.Fe.Func().Linksym())
+					reflectdata.MarkTypeSymUsedInInterface(r.Sym, f.Fe.Func().Target.Linksym(f.Fe.Func().Nname))
 				} else if strings.HasPrefix(r.Sym.Name, "go:itab") {
 					// Same, but if we're using an itab we need to record that the
 					// itab._type might be put in an interface.
-					reflectdata.MarkTypeSymUsedInInterface(r.Sym, f.Fe.Func().Linksym())
+					reflectdata.MarkTypeSymUsedInInterface(r.Sym, f.Fe.Func().Target.Linksym(f.Fe.Func().Nname))
 				}
 				v.Reset(ssaop.OpAddr)
 				v.Aux = ssa.SymToAux(r.Sym)
@@ -596,7 +596,7 @@ func rewriteFixedLoad(v *ssa.Value, sym ssa.Sym, sb *ssa.Value, off int64) *ssa.
 					v.AuxInt = int64(int8(reflectdata.ABIKindOfType(t)))
 					return v
 				case "GCData":
-					gcdata, _ := reflectdata.GCSym(t, true)
+					gcdata, _ := reflectdata.GCSym(b.Func.Fe.Func().Target, t, true)
 					v.Reset(ssaop.OpAddr)
 					v.Aux = ssa.SymToAux(gcdata)
 					v.AddArg(sb)
@@ -608,8 +608,8 @@ func rewriteFixedLoad(v *ssa.Value, sym ssa.Sym, sb *ssa.Value, off int64) *ssa.
 		}
 
 		if t.IsPtr() && off == rttype.PtrType.OffsetOf("Elem") {
-			elemSym := reflectdata.TypeLinksym(t.Elem())
-			reflectdata.MarkTypeSymUsedInInterface(elemSym, f.Fe.Func().Linksym())
+			elemSym := reflectdata.TypeLinksymIn(f.Fe.Func().Target, t.Elem())
+			reflectdata.MarkTypeSymUsedInInterface(elemSym, f.Fe.Func().Target.Linksym(f.Fe.Func().Nname))
 			v.Reset(ssaop.OpAddr)
 			v.Aux = ssa.SymToAux(elemSym)
 			v.AddArg(sb)

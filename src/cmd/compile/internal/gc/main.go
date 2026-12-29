@@ -27,6 +27,7 @@ import (
 	"cmd/compile/internal/slice"
 	"cmd/compile/internal/ssacompile"
 	"cmd/compile/internal/ssagen"
+	"cmd/compile/internal/staticdata"
 	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/stats"
 	"cmd/compile/internal/typecheck"
@@ -75,6 +76,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	archInit(&ssagen.Arch)
 
 	base.Ctxt = obj.Linknew(ssagen.Arch.LinkArch)
+	base.FirstCtxt = base.Ctxt
 	base.Ctxt.DiagFunc = base.Diagf
 	base.Ctxt.DiagFlush = base.FlushErrors
 	base.Ctxt.Bso = bufio.NewWriter(os.Stdout)
@@ -155,8 +157,6 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	if base.Flag.Dwarf {
-		base.Ctxt.DebugInfo = dwarfgen.Info
-		base.Ctxt.GenAbstractFunc = dwarfgen.AbstractFunc
 		base.Ctxt.DwFixups = obj.NewDwarfFixupTable(base.Ctxt)
 	} else {
 		// turn off inline generation if no dwarf at all
@@ -206,7 +206,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	types.RegSize = ssagen.Arch.LinkArch.RegSize
 	types.MaxWidth = ssagen.Arch.MAXWIDTH
 
-	typecheck.Target = new(ir.Package)
+	typecheck.Target = newPackage()
 
 	if base.Flag.FileTable != "" {
 		base.Ctxt.PosTable.Preload(readLines(base.Flag.FileTable))
@@ -250,6 +250,25 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	compilePackage(symABIs)
 	finish()
+}
+
+// newPackage returns a package for base.Ctxt and types.LocalPkg.
+func newPackage() *ir.Package {
+	p := &ir.Package{
+		Ctxt:  base.Ctxt,
+		Local: types.LocalPkg,
+		Syms:  new(ir.SymsStruct),
+	}
+	ssagen.InitPackage(p)
+	reflectdata.InitPackage(p)
+	staticdata.InitPackage(p)
+	if base.Flag.Dwarf {
+		p.Ctxt.DebugInfo = func(ctxt *obj.Link, fnsym, infosym *obj.LSym, curfn obj.Func) ([]dwarf.Scope, dwarf.InlCalls) {
+			return dwarfgen.Info(p, ctxt, fnsym, infosym, curfn)
+		}
+		p.Ctxt.GenAbstractFunc = func(fn *obj.LSym) { dwarfgen.AbstractFunc(p, fn) }
+	}
+	return p
 }
 
 // compilePackage compiles the package that was loaded into

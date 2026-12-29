@@ -341,7 +341,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 	makeAtomicStoreGuardedIntrinsicLoong64 := func(op0, op1 ssaop.Op, typ types.Kind, emit atomicOpEmitter) intrinsicBuilder {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 			// Target Atomic feature is identified by dynamic detection
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.Loong64HasDBAR_HINTS, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.Loong64HasDBAR_HINTS, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -414,7 +414,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 				emit(s, n, args, op1, typ, needReturn)
 			} else {
 				// Target Atomic feature is identified by dynamic detection
-				addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.ARM64HasATOMICS, s.sb)
+				addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.ARM64HasATOMICS, s.sb)
 				v := s.load(types.Types[types.TBOOL], addr)
 				b := s.endBlock()
 				b.Kind = block.BlockIf
@@ -472,7 +472,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 
 	makeAtomicXchg8GuardedIntrinsicLoong64 := func(op ssaop.Op) func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.Loong64HasLAM_BH, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.Loong64HasLAM_BH, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -575,7 +575,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 	makeAtomicCasGuardedIntrinsicLoong64 := func(op0, op1 ssaop.Op, emit atomicOpEmitter) intrinsicBuilder {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 			// Target Atomic feature is identified by dynamic detection
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.Loong64HasLAMCAS, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.Loong64HasLAMCAS, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -806,7 +806,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 				return s.newValue3(op, typ, args[0], args[1], args[2])
 			}
 
-			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], ir.Syms.X86HasFMA)
+			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], s.curfn.Target.Syms.X86HasFMA)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
 			b.SetControl(v)
@@ -842,7 +842,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 	makeFMAARM := func(op ssaop.Op, kind types.Kind) func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 			typ := types.Types[kind]
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.ARMHasVFPv4, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.ARMHasVFPv4, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -882,7 +882,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 				return s.newValue1(op, types.Types[types.TFLOAT64], args[0])
 			}
 
-			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], ir.Syms.X86HasSSE41)
+			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], s.curfn.Target.Syms.X86HasSSE41)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
 			b.SetControl(v)
@@ -923,7 +923,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 
 	makeRoundLoong64 := func(op ssaop.Op) func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.Loong64HasLSX, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.Loong64HasLSX, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -1187,7 +1187,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 				return s.newValue1(op, types.Types[types.TINT], args[0])
 			}
 
-			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], ir.Syms.X86HasPOPCNT)
+			v := s.entryNewValue0A(ssaop.OpHasCPUFeature, types.Types[types.TBOOL], s.curfn.Target.Syms.X86HasPOPCNT)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
 			b.SetControl(v)
@@ -1216,7 +1216,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 
 	makeOnesCountLoong64 := func(op ssaop.Op) func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 		return func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.Loong64HasLSX, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.Loong64HasLSX, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -1250,7 +1250,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 				return s.newValue1(op, types.Types[types.TINT], args[0])
 			}
 
-			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), ir.Syms.RISCV64HasZbb, s.sb)
+			addr := s.entryNewValue1A(ssaop.OpAddr, types.Types[types.TBOOL].PtrTo(), s.curfn.Target.Syms.RISCV64HasZbb, s.sb)
 			v := s.load(types.Types[types.TBOOL], addr)
 			b := s.endBlock()
 			b.Kind = block.BlockIf
@@ -1356,9 +1356,9 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
 			// check for divide-by-zero/overflow and panic with appropriate message
 			cmpZero := s.newValue2(s.ssaOp(ir.ONE, types.Types[types.TUINT64]), types.Types[types.TBOOL], args[2], s.zeroVal(types.Types[types.TUINT64]))
-			s.check(cmpZero, ir.Syms.Panicdivide)
+			s.check(cmpZero, s.curfn.Target.Syms.Panicdivide)
 			cmpOverflow := s.newValue2(s.ssaOp(ir.OLT, types.Types[types.TUINT64]), types.Types[types.TBOOL], args[0], args[2])
-			s.check(cmpOverflow, ir.Syms.Panicoverflow)
+			s.check(cmpOverflow, s.curfn.Target.Syms.Panicoverflow)
 			return s.newValue3(ssaop.OpDiv128u, types.NewTuple(types.Types[types.TUINT64], types.Types[types.TUINT64]), args[0], args[1], args[2])
 		},
 		sys.AMD64)
@@ -2168,7 +2168,7 @@ func immJumpTableValid(s *state, idx *ssa.Value, intrinsicCall *ir.CallExpr, val
 		idx = s.conv(nil, idx, idx.Type, types.Types[types.TUINT8])
 	}
 
-	if base.Ctxt.Retpoline {
+	if s.curfn.Target.Ctxt.Retpoline {
 		// Note spectre=all implies retpoline which requires binary search instead of table switch.
 		return branchTableN(s, idx, intrinsicCall, valid, genOp, genInvalid, 256, true)
 	}
@@ -2326,9 +2326,9 @@ func immJumpTableN(s *state, idx *ssa.Value, intrinsicCall *ir.CallExpr, immLimi
 		s.Fatalf("immJumpTable expects uint8 or uint64 value, saw %v instead, val=%s", idx.Type.String(), idx.LongString())
 	}
 
-	if base.Flag.N != 0 || !Arch.LinkArch.CanJumpTable || base.Ctxt.Retpoline {
+	if base.Flag.N != 0 || !Arch.LinkArch.CanJumpTable || s.curfn.Target.Ctxt.Retpoline {
 		return branchTableN(s, idx, intrinsicCall, nil, genOp, func(s *state) {
-			s.rtcall(ir.Syms.PanicSimdImm, false, nil)
+			s.rtcall(s.curfn.Target.Syms.PanicSimdImm, false, nil)
 		}, immLimit, false)
 	}
 
@@ -2352,7 +2352,7 @@ func immJumpTableN(s *state, idx *ssa.Value, intrinsicCall *ir.CallExpr, immLimi
 	bb.Likely = ssa.BranchLikely // panic is unlikely
 
 	s.startBlock(bPanic)
-	s.rtcall(ir.Syms.PanicSimdImm, false, nil)
+	s.rtcall(s.curfn.Target.Syms.PanicSimdImm, false, nil)
 	s.endBlock()
 
 	s.startBlock(jt)
@@ -2475,7 +2475,7 @@ func opLen2Imm8_II(op ssaop.Op, t *types.Type, _ int) func(s *state, n *ir.CallE
 				s.vars[n] = sNew.newValue2I(op, t, int64(int8(idx)), args[0], args[3])
 			},
 			func(sNew *state) {
-				sNew.rtcall(ir.Syms.PanicSimdImm, false, nil)
+				sNew.rtcall(s.curfn.Target.Syms.PanicSimdImm, false, nil)
 			})
 	}
 }

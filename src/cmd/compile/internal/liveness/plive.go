@@ -591,13 +591,13 @@ func (lv *Liveness) markUnsafePoints() {
 			for {
 				if v.MemoryArg() != nil {
 					// Single instruction to load (and maybe compare) the write barrier flag.
-					if sym, ok := v.Aux.(*obj.LSym); ok && sym == ir.Syms.WriteBarrier {
+					if sym, ok := v.Aux.(*obj.LSym); ok && sym == lv.fn.Target.Syms.WriteBarrier {
 						load = v
 						break
 					}
 					// Some architectures have to materialize the address separate from
 					// the load.
-					if sym, ok := v.Args[0].Aux.(*obj.LSym); ok && sym == ir.Syms.WriteBarrier {
+					if sym, ok := v.Args[0].Aux.(*obj.LSym); ok && sym == lv.fn.Target.Syms.WriteBarrier {
 						load = v
 						break
 					}
@@ -624,7 +624,7 @@ func (lv *Liveness) markUnsafePoints() {
 									}
 									phis[a] = false
 									progress = true
-								} else if sym, ok := a.Aux.(*obj.LSym); !ok || sym != ir.Syms.WriteBarrier {
+								} else if sym, ok := a.Aux.(*obj.LSym); !ok || sym != lv.fn.Target.Syms.WriteBarrier {
 									v.Fatalf("load of write barrier flag not from correct global: %s", v.LongString())
 								}
 							}
@@ -690,7 +690,7 @@ func (lv *Liveness) hasStackMap(v *ssa.Value) bool {
 	// wbZero and wbCopy are write barriers and
 	// deeply non-preemptible. They are unsafe points and
 	// hence should not have liveness maps.
-	if sym, ok := v.Aux.(*ssa.AuxCall); ok && (sym.Fn == ir.Syms.WBZero || sym.Fn == ir.Syms.WBMove) {
+	if sym, ok := v.Aux.(*ssa.AuxCall); ok && (sym.Fn == lv.fn.Target.Syms.WBZero || sym.Fn == lv.fn.Target.Syms.WBMove) {
 		return false
 	}
 	return true
@@ -1419,7 +1419,7 @@ func (lv *Liveness) emit() (argsSym, liveSym *obj.LSym) {
 
 	// These symbols will be added to Ctxt.Data by addGCLocals
 	// after parallel compilation is done.
-	return base.Ctxt.GCLocalsSym(argsSymTmp.P), base.Ctxt.GCLocalsSym(liveSymTmp.P)
+	return lv.fn.Target.Ctxt.GCLocalsSym(argsSymTmp.P), lv.fn.Target.Ctxt.GCLocalsSym(liveSymTmp.P)
 }
 
 // Entry pointer for Compute analysis. Solves for the Compute of
@@ -1511,7 +1511,7 @@ func (lv *Liveness) emitStackObjects() *obj.LSym {
 
 	// Populate the stack object data.
 	// Format must match runtime/stack.go:stackObjectRecord.
-	x := base.Ctxt.Lookup(lv.fn.LSym.Name + ".stkobj")
+	x := lv.fn.Target.Ctxt.Lookup(lv.fn.LSym.Name + ".stkobj")
 	x.Set(obj.AttrContentAddressable, true)
 	x.Align = int16(types.PtrSize) // see https://go.dev/issue/80668
 	lv.fn.LSym.Func().StackObjects = x
@@ -1534,7 +1534,7 @@ func (lv *Liveness) emitStackObjects() *obj.LSym {
 		if sz != int64(int32(sz)) {
 			base.Fatalf("stack object too big: %v of type %v, size %d", v, t, sz)
 		}
-		lsym, ptrBytes := reflectdata.GCSym(t, false)
+		lsym, ptrBytes := reflectdata.GCSym(lv.fn.Target, t, false)
 		off = objw.Uint32(x, off, uint32(sz))
 		off = objw.Uint32(x, off, uint32(ptrBytes))
 		off = objw.SymPtrOff(x, off, lsym)
@@ -1611,7 +1611,7 @@ func WriteFuncMap(fn *ir.Func, abiInfo *abi.ABIParamResultInfo) {
 	// defensive check: function arguments can't realistically be large enough for overflow here
 	checkStackmapOverflow(bv, nbitmap, fn.Pos())
 
-	lsym := base.Ctxt.Lookup(fn.LSym.Name + ".args_stackmap")
+	lsym := fn.Target.Ctxt.Lookup(fn.LSym.Name + ".args_stackmap")
 	lsym.Set(obj.AttrLinkname, true) // allow args_stackmap referenced from assembly
 	off := objw.Uint32(lsym, 0, uint32(nbitmap))
 	off = objw.Uint32(lsym, off, uint32(bv.N))

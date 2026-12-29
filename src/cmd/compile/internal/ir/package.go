@@ -4,7 +4,10 @@
 
 package ir
 
-import "cmd/compile/internal/types"
+import (
+	"cmd/compile/internal/types"
+	"cmd/internal/obj"
+)
 
 // A Package holds information about the package being compiled.
 type Package struct {
@@ -39,4 +42,25 @@ type Package struct {
 	// for -buildmode=plugin (i.e., compiling package main and -dynlink
 	// is set).
 	PluginExports []*Name
+
+	// What the code generator needs of the package. Its workers must use
+	// this in place of base.Ctxt, types.LocalPkg, and Syms, which belong to
+	// the package that the frontend is working on.
+	Ctxt  *obj.Link
+	Local *types.Pkg
+	Syms  *SymsStruct
+
+	// State of other packages of the compiler.
+	Backend  any // *ssagen.state
+	TypeData any // *reflectdata.state
+	FuncSyms any // *staticdata.state
+}
+
+// Linksym returns the linker symbol of n in the object file of p.
+func (p *Package) Linksym(n *Name) *obj.LSym { return n.sym.LinksymIn(p.Ctxt) }
+
+// LinksymABI returns the linker symbol of n with the given ABI in the object
+// file of p.
+func (p *Package) LinksymABI(n *Name, abi obj.ABI) *obj.LSym {
+	return n.sym.LinksymABIIn(p.Ctxt, abi)
 }

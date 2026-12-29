@@ -18,6 +18,7 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/hash"
 	"cmd/internal/obj"
@@ -73,6 +74,11 @@ func shortHashString(hash []byte) string {
 // StringSym returns a symbol containing the string s.
 // The symbol contains the string data, not a string header.
 func StringSym(pos src.XPos, s string) (data *obj.LSym) {
+	return StringSymIn(typecheck.Target, pos, s)
+}
+
+// StringSymIn is like StringSym, but for the object file of p.
+func StringSymIn(p *ir.Package, pos src.XPos, s string) (data *obj.LSym) {
 	var symname string
 	if len(s) > 100 {
 		// Huge strings are hashed to avoid long names in object files.
@@ -87,10 +93,11 @@ func StringSym(pos src.XPos, s string) (data *obj.LSym) {
 		symname = strconv.Quote(s)
 	}
 
-	symdata := base.Ctxt.Lookup(stringSymPrefix + symname)
+	symdata := p.Ctxt.Lookup(stringSymPrefix + symname)
 	if !symdata.OnList() {
 		off := dstringdata(symdata, 0, s, pos, "string")
-		objw.Global(symdata, int32(off), obj.DUPOK|obj.RODATA|obj.LOCAL)
+		symdata.Set(obj.AttrLocal, true)
+		p.Ctxt.Globl(symdata, int64(off), obj.DUPOK|obj.RODATA)
 		symdata.Set(obj.AttrContentAddressable, true)
 		symdata.Align = 1
 	}
@@ -227,37 +234,47 @@ func dstringdata(s *obj.LSym, off int, t string, pos src.XPos, what string) int 
 		return 0
 	}
 
-	s.WriteString(base.Ctxt, int64(off), len(t), t)
+	s.WriteString(objw.Ctxt(), int64(off), len(t), t)
 	return off + len(t)
 }
 
-var (
-	funcsymsmu sync.Mutex // protects funcsyms and associated package lookups (see func funcsym)
-	funcsyms   []*ir.Name // functions that need function value symbols
-)
+// state has the functions of a package that need function value symbols. The
+// workers of the code generator use it too.
+type state struct {
+	mu       sync.Mutex
+	seen     map[*obj.LSym]bool
+	funcsyms []*ir.Name
+}
+
+// InitPackage sets up the state for p.
+func InitPackage(p *ir.Package) {
+	p.FuncSyms = &state{seen: make(map[*obj.LSym]bool)}
+}
 
 // FuncLinksym returns n·f, the function value symbol for n.
 func FuncLinksym(n *ir.Name) *obj.LSym {
+	return FuncLinksymIn(typecheck.Target, n)
+}
+
+// FuncLinksymIn is like FuncLinksym, but for the object file of p.
+func FuncLinksymIn(p *ir.Package, n *ir.Name) *obj.LSym {
 	if n.Op() != ir.ONAME || n.Class != ir.PFUNC {
 		base.Fatalf("expected func name: %v", n)
 	}
-	s := n.Sym()
-
-	// funcsymsmu here serves to protect not just mutations of funcsyms (below),
-	// but also the package lookup of the func sym name,
-	// since this function gets called concurrently from the backend.
-	// There are no other concurrent package lookups in the backend,
-	// except for the types package, which is protected separately.
-	// Reusing funcsymsmu to also cover this package lookup
-	// avoids a general, broader, expensive package lookup mutex.
-	funcsymsmu.Lock()
-	sf, existed := s.Pkg.LookupOK(ir.FuncSymName(s))
-	if !existed {
-		funcsyms = append(funcsyms, n)
+	sf := funcLinksym(p, n)
+	st := p.FuncSyms.(*state)
+	st.mu.Lock()
+	if !st.seen[sf] {
+		st.seen[sf] = true
+		st.funcsyms = append(st.funcsyms, n)
 	}
-	funcsymsmu.Unlock()
+	st.mu.Unlock()
+	return sf
+}
 
-	return sf.Linksym()
+func funcLinksym(p *ir.Package, n *ir.Name) *obj.LSym {
+	s := n.Sym()
+	return base.PkgLinksymIn(p.Ctxt, s.Pkg.Prefix, ir.FuncSymName(s), obj.ABI0)
 }
 
 func GlobalLinksym(n *ir.Name) *obj.LSym {
@@ -268,12 +285,13 @@ func GlobalLinksym(n *ir.Name) *obj.LSym {
 }
 
 func WriteFuncSyms() {
+	funcsyms := typecheck.Target.FuncSyms.(*state).funcsyms
 	slices.SortFunc(funcsyms, func(a, b *ir.Name) int {
 		return strings.Compare(a.Linksym().Name, b.Linksym().Name)
 	})
 	for _, nam := range funcsyms {
 		s := nam.Sym()
-		sf := s.Pkg.Lookup(ir.FuncSymName(s)).Linksym()
+		sf := funcLinksym(typecheck.Target, nam)
 
 		// While compiling package runtime, we might try to create
 		// funcsyms for functions from both types.LocalPkg and
@@ -358,9 +376,4 @@ func InitConst(n *ir.Name, noff int64, c ir.Node, wid int) {
 // merged compile.
 func ResetForPackage() {
 	slicedataGen = 0
-	// FuncLinksym takes an existing symbol for one that was emitted.
-	for _, n := range funcsyms {
-		delete(n.Sym().Pkg.Syms, ir.FuncSymName(n.Sym()))
-	}
-	funcsyms = nil
 }
