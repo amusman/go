@@ -129,9 +129,13 @@ type PosTable struct {
 	shared   *posBases
 	baseList []*PosBase // the bases in shared when t was last changed
 
-	fileIndex []int32        // by base index: 1 + index in FileTable, or 0
+	// By base index: 1 + index in FileTable, or 0. Pages without files are
+	// nil, since a table made by Share can use few of many bases.
+	fileIndex []*[fileIndexPage]int32
 	nameMap   map[string]int // Maps file symbol name to index for debug information.
 }
+
+const fileIndexPage = 128
 
 // posBases has the bases that are registered with a PosTable and the tables
 // made from it by Share.
@@ -182,16 +186,21 @@ func (t *PosTable) baseIndex(base *PosBase) int32 {
 	}
 
 	i := int(base.index)
-	if i >= len(t.fileIndex) {
-		t.fileIndex = append(t.fileIndex, make([]int32, len(t.shared.list)-len(t.fileIndex))...)
+	if n := i/fileIndexPage + 1; n > len(t.fileIndex) {
+		t.fileIndex = append(t.fileIndex, make([]*[fileIndexPage]int32, n-len(t.fileIndex))...)
 	}
-	if t.fileIndex[i] == 0 {
+	page := t.fileIndex[i/fileIndexPage]
+	if page == nil {
+		page = new([fileIndexPage]int32)
+		t.fileIndex[i/fileIndexPage] = page
+	}
+	if page[i%fileIndexPage] == 0 {
 		fileIndex, ok := t.nameMap[base.absFilename]
 		if !ok {
 			fileIndex = len(t.nameMap)
 			t.nameMap[base.absFilename] = fileIndex
 		}
-		t.fileIndex[i] = int32(fileIndex) + 1
+		page[i%fileIndexPage] = int32(fileIndex) + 1
 	}
 	return base.index
 }
@@ -227,8 +236,10 @@ func (t *PosTable) FileIndex(pos Pos) int {
 	if b == nil {
 		return -1
 	}
-	if int(b.index) < len(t.fileIndex) && t.fileIndex[b.index] != 0 {
-		return int(t.fileIndex[b.index]) - 1
+	if i := int(b.index); i/fileIndexPage < len(t.fileIndex) {
+		if page := t.fileIndex[i/fileIndexPage]; page != nil && page[i%fileIndexPage] != 0 {
+			return int(page[i%fileIndexPage]) - 1
+		}
 	}
 	if i, ok := t.nameMap[b.absFilename]; ok {
 		return i // from Preload, or registered with another PosBase

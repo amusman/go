@@ -62,8 +62,10 @@ func TestConversion(t *testing.T) {
 		}
 	}
 
-	if len(tab.baseList) != len(tab.fileIndex) {
-		t.Errorf("table length discrepancy: %d != %d", len(tab.baseList), len(tab.fileIndex))
+	for i, base := range tab.baseList {
+		if has := tab.fileIndex[i/fileIndexPage][i%fileIndexPage] != 0; has != (base != nil) {
+			t.Errorf("base %d: has file index = %v", i, has)
+		}
 	}
 
 	const wantLen = 4
@@ -75,7 +77,7 @@ func TestConversion(t *testing.T) {
 		t.Errorf("XPos(NoPos): got %v; want %v", got, NoXPos)
 	}
 
-	if tab.baseList[0] != nil || tab.fileIndex[0] != 0 {
+	if tab.baseList[0] != nil {
 		t.Errorf("nil base not at index 0")
 	}
 }

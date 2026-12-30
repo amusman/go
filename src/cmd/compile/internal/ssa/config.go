@@ -13,6 +13,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 	"cmd/internal/src"
+	"sync"
 )
 
 type (
@@ -210,7 +211,20 @@ func (c *Config) HaveByteSwap(size int64) bool {
 	}
 }
 
+// mulRecipes has the MulRecipes by architecture. They are large, and a merged
+// compile makes a Config for each package.
+var mulRecipes sync.Map
+
 func (c *Config) BuildRecipes(arch string) {
+	if m, ok := mulRecipes.Load(arch); ok {
+		c.MulRecipes = m.(map[int64]mulRecipe)
+		return
+	}
+	c.buildRecipes(arch)
+	mulRecipes.Store(arch, c.MulRecipes)
+}
+
+func (c *Config) buildRecipes(arch string) {
 	// Information for strength-reducing multiplies.
 	type linearCombo struct {
 		// we can compute a*x+b*y in one instruction
