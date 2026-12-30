@@ -4312,6 +4312,7 @@ func MakeWrappers(target *ir.Package) {
 
 	seen := make(map[string]*types.Type)
 
+	target.MethodTypes = slices.Concat(haveWrapperTypes, needWrapperTypes)
 	for _, typ := range haveWrapperTypes {
 		wrapType(typ, target, seen, false)
 	}
@@ -4338,6 +4339,12 @@ func MakeWrappers(target *ir.Package) {
 }
 
 func wrapType(typ *types.Type, target *ir.Package, seen map[string]*types.Type, needed bool) {
+	if typ == types.AnyType {
+		// It has no methods, and it is identical to interface{}, but it has
+		// a name, so they must not share the TFlag.
+		target.TFlag(typ)
+		return
+	}
 	key := typ.LinkString()
 	if prev := seen[key]; prev != nil {
 		if !types.Identical(typ, prev) {

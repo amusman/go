@@ -96,7 +96,6 @@ func (b *batch) walkAll() {
 	b.calleeLoc.queuedWalkAll = true
 	b.heapLoc.queuedWalkAll = true
 
-	var walkgen uint32
 	walkTodo := newQueue(len(b.allLocs) + 3)
 	groups := make(map[walkState][]*location)
 	var states []walkState
@@ -122,8 +121,8 @@ func (b *batch) walkAll() {
 			groups[state] = append(groups[state], root)
 		}
 		for _, state := range states {
-			walkgen++
-			b.walk(state, groups[state], walkgen, enqueue, walkTodo)
+			b.walkgen++
+			b.walk(state, groups[state], b.walkgen, enqueue, walkTodo)
 		}
 	}
 }

@@ -1,0 +1,239 @@
+# With go build -ipo, an argument of an interface call stays on the stack if no
+# method that the call can reach lets it escape.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+go build -ipo -o prog$GOEXE m
+exec ./prog$GOEXE
+stdout '^ok$'
+
+# There is a method that lets the argument escape.
+go build -ipo -tags=leak -o prog$GOEXE m
+exec ./prog$GOEXE leak
+stdout '^ok$'
+
+go build -ipo -gcflags=all=-d=ipoescape=0 -o prog$GOEXE m
+exec ./prog$GOEXE leak
+stdout '^ok$'
+
+-- go.mod --
+module m
+
+go 1.26
+-- m.go --
+package main
+
+import (
+	"fmt"
+	"m/a"
+	"m/b"
+	"os"
+	"runtime"
+	"testing"
+)
+
+var failed bool
+
+// check calls f and compares its allocations. If f lets a pointer to the stack
+// escape, growing the stack and a garbage collection make that visible.
+func check(name string, want float64, f func()) {
+	if got := testing.AllocsPerRun(100, f); got != want {
+		fmt.Printf("%s: %v allocations, want %v\n", name, got, want)
+		failed = true
+	}
+}
+
+//go:noinline
+func grow(n int) int {
+	var buf [256]byte
+	buf[n%256] = 1
+	if n == 0 {
+		return 0
+	}
+	return grow(n-1) + int(buf[(n+1)%256])
+}
+
+func main() {
+	leak := 0.0
+	if len(os.Args) > 1 {
+		leak = 1
+	}
+
+	for _, s := range []a.Summer{b.Value{N: 1}, &b.Pointer{N: 1}, b.Embeds{Summer: &b.Pointer{N: 1}}, b.Func(func(int) {}), b.Generic[int]{E: 1}, b.Generic[string]{E: "x"}} {
+		check(fmt.Sprintf("Sum %T", s), leak, func() { a.CallSum(s) })
+	}
+	// One method keeps its argument.
+	for _, k := range []a.Keeper{&b.Keep{}, b.Drop{}, b.Outer{Keeps: &b.Keeps{}}} {
+		check(fmt.Sprintf("Keep %T", k), 1, func() { a.CallKeep(k) })
+	}
+	// The result is the argument.
+	for _, r := range []a.Returner{b.Same{}, b.Other{}} {
+		a.CallReturn(r)
+	}
+	// The receiver.
+	for i := range 3 {
+		p := a.CallSelf(b.Selfs(i))
+		grow(100)
+		runtime.GC()
+		if p.X != i {
+			fmt.Printf("Self: got %d, want %d\n", p.X, i)
+			failed = true
+		}
+	}
+	// A method that calls itself through the interface.
+	if got := a.CallVisit(b.Tree{b.Tree{}, b.Tree{b.Tree{}}}); got != 4 {
+		fmt.Printf("Visit: got %d, want 4\n", got)
+		failed = true
+	}
+
+	grow(100)
+	runtime.GC()
+	for i, p := range b.Kept {
+		if p.X != 7 {
+			fmt.Printf("Kept[%d] = %d\n", i, p.X)
+			failed = true
+		}
+	}
+	if failed {
+		os.Exit(1)
+	}
+	fmt.Println("ok")
+}
+-- a/a.go --
+package a
+
+type T struct{ X, Y int }
+
+type Summer interface{ Sum(t *T) int }
+type Keeper interface{ Keep(t *T) }
+type Returner interface{ Return(t *T) *T }
+type Selfer interface{ Self() *T }
+type Visitor interface{ Visit(f func(Visitor)) }
+
+//go:noinline
+func CallSum(s Summer) int { return s.Sum(&T{X: 3, Y: 4}) }
+
+//go:noinline
+func CallKeep(k Keeper) { k.Keep(&T{X: 7}) }
+
+var Sink *T
+
+//go:noinline
+func CallReturn(r Returner) { Sink = r.Return(&T{X: 7}) }
+
+//go:noinline
+func CallSelf(s Selfer) *T { return s.Self() }
+
+func CallVisit(v Visitor) int {
+	n := 0
+	var f func(Visitor)
+	f = func(v Visitor) {
+		n++
+		v.Visit(f)
+	}
+	f(v)
+	return n
+}
+-- b/b.go --
+package b
+
+import "m/a"
+
+type Value struct{ N int }
+
+func (v Value) Sum(t *a.T) int { return v.N + t.X }
+
+type Pointer struct{ N int }
+
+func (v *Pointer) Sum(t *a.T) int { return v.N + t.Y }
+
+type Embeds struct{ a.Summer }
+
+type Func func(int)
+
+func (f Func) Sum(t *a.T) int { f(t.X); return 0 }
+
+type Generic[E any] struct{ E E }
+
+func (g Generic[E]) Sum(t *a.T) int {
+	p := new(E)
+	*p = g.E
+	return t.X
+}
+
+var Kept []*a.T
+
+type Keep struct{ last *a.T }
+
+func (k *Keep) Keep(t *a.T) { k.last = t; Kept = append(Kept, t) }
+
+type Drop struct{}
+
+func (Drop) Keep(t *a.T) {}
+
+type Keeps struct{ Keep_ Keep }
+
+func (k *Keeps) Keep(t *a.T) { k.Keep_.Keep(t) }
+
+type Outer struct{ *Keeps }
+
+type Same struct{}
+
+func (Same) Return(t *a.T) *a.T { return t }
+
+type Other struct{}
+
+func (Other) Return(t *a.T) *a.T { return new(a.T) }
+
+type self struct{ t a.T }
+
+func (s *self) Self() *a.T { return &s.t }
+
+type direct struct{ p *a.T }
+
+func (s direct) Self() *a.T { return s.p }
+
+type big struct {
+	n int
+	t a.T
+}
+
+func (s big) Self() *a.T { return &s.t }
+
+func Selfs(i int) a.Selfer {
+	switch i {
+	case 0:
+		return &self{a.T{X: 0}}
+	case 1:
+		return direct{&a.T{X: 1}}
+	}
+	return big{t: a.T{X: 2}}
+}
+
+type Tree []a.Visitor
+
+func (t Tree) Visit(f func(a.Visitor)) {
+	for _, x := range t {
+		f(x)
+	}
+}
+-- b/leak.go --
+//go:build leak
+
+package b
+
+import "m/a"
+
+type leaker struct{ t *a.T }
+
+var last leaker
+
+func (l *leaker) Sum(t *a.T) int { last.t = t; return 0 }
+
+func init() {
+	var s a.Summer = &last
+	s.Sum(&a.T{})
+}

@@ -56,6 +56,10 @@ type Package struct {
 	// inlined calls have been compiled.
 	GenDwarfInl int
 
+	// MethodTypes has the types that may have methods, except for pointers
+	// to them. Only the frontend uses it.
+	MethodTypes []*types.Type
+
 	// tflags has the types whose TFlag the frontend has asked for.
 	tflags map[*types.Type]bool
 

@@ -282,14 +282,15 @@ func newPackage() *ir.Package {
 func compilePackage(symABIs *ssagen.SymABIs) {
 	c := &pkgCompile{symABIs: symABIs}
 	c.frontend()
+	c.escapes()
+	c.frontend2()
 	for c.advance() {
 		c.wait()
 	}
 	c.write()
 }
 
-// frontend does what must be done before the package can be split into
-// functions.
+// frontend inlines calls and does what else must come before escape analysis.
 func (c *pkgCompile) frontend() {
 	symABIs := c.symABIs
 
@@ -357,6 +358,12 @@ func (c *pkgCompile) frontend() {
 
 	deadlocals.Funcs(typecheck.Target.Funcs)
 
+	c.transformed = transformed
+	c.profile = profile
+}
+
+// escapes does the escape analysis of the package.
+func (c *pkgCompile) escapes() {
 	// Escape analysis.
 	// Required for moving heap allocations onto stack,
 	// which in turn is required by the closure implementation,
@@ -367,12 +374,16 @@ func (c *pkgCompile) frontend() {
 	// because large values may contain pointers, it must happen early.
 	base.Timer.Start("fe", "escapes")
 	escape.Funcs(typecheck.Target.Funcs)
+}
 
+// frontend2 does the rest of what must be done before the package can be split
+// into functions.
+func (c *pkgCompile) frontend2() {
 	rewriteresults.Funcs(typecheck.Target.Funcs)
 
 	slice.Funcs(typecheck.Target.Funcs)
 
-	loopvar.LogTransformations(transformed)
+	loopvar.LogTransformations(c.transformed)
 
 	// Collect information for go:nowritebarrierrec
 	// checking. This must happen before transforming closures during Walk
@@ -386,7 +397,6 @@ func (c *pkgCompile) frontend() {
 	dumpexport()
 
 	reflectdata.WriteBasicTypes()
-	c.profile = profile
 }
 
 // advance prepares the declarations of the package for the code generator,

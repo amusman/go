@@ -60,6 +60,15 @@ func VisitFuncsBottomUp(list []*Func, analyze func(list []*Func, recursive bool)
 	}
 }
 
+// BottomUpVisitor returns a function that does the same as
+// VisitFuncsBottomUp, but gets the functions of the list one after the other.
+func BottomUpVisitor(analyze func(list []*Func, recursive bool)) func(*Func) {
+	var v bottomUpVisitor
+	v.analyze = analyze
+	v.nodeID = make(map[*Func]uint32)
+	return func(n *Func) { v.visit(n) }
+}
+
 func (v *bottomUpVisitor) visit(n *Func) uint32 {
 	if id := v.nodeID[n]; id > 0 {
 		// already visited

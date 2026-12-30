@@ -219,13 +219,13 @@ var (
 	fewCallSitesGrowth = make(map[*ir.Func]int32)
 )
 
-// ResetForPackage resets the state that belongs to one package.
-func ResetForPackage() {
-	clear(candHotCalleeMap)
-	clear(candHotEdgeMap)
-	clear(hasHotCall)
-	clear(singleSiteInlines)
-	clear(fewCallSitesGrowth)
+// These variables belong to one package.
+func init() {
+	base.PerPackage(&candHotCalleeMap, func() map[*pgoir.IRNode]struct{} { return make(map[*pgoir.IRNode]struct{}) })
+	base.PerPackage(&candHotEdgeMap, func() map[pgoir.CallSiteInfo]struct{} { return make(map[pgoir.CallSiteInfo]struct{}) })
+	base.PerPackage(&hasHotCall, func() map[*ir.Func]struct{} { return make(map[*ir.Func]struct{}) })
+	base.PerPackage(&singleSiteInlines, func() map[int]bool { return make(map[int]bool) })
+	base.PerPackage(&fewCallSitesGrowth, func() map[*ir.Func]int32 { return make(map[*ir.Func]int32) })
 }
 
 // isSingleCopy reports whether n, a call in caller, is where it is in the

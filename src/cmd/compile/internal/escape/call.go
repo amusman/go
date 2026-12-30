@@ -10,6 +10,7 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
+	"slices"
 	"strings"
 )
 
@@ -122,6 +123,12 @@ func (e *escape) call(ks []hole, call ir.Node) {
 			}
 			for _, arg := range args {
 				argument(k, arg)
+			}
+		} else if program != nil && call.Op() == ir.OCALLINTER {
+			im := program.ifaceMethod(call)
+			argument(e.argHole(ks, im, 0), recvArg)
+			for i, arg := range args {
+				argument(e.argHole(ks, im, 1+i), arg)
 			}
 		} else {
 			if recvArg != nil {
@@ -399,13 +406,29 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 		if param.Nname == nil {
 			return e.discardHole()
 		}
-		return e.addr(param.Nname.(*ir.Name))
+		k := e.addr(param.Nname.(*ir.Name))
+		if program != nil {
+			// The linker can keep another copy of fn.
+			if g := program.groups[fn.Sym()]; g != nil && len(g.succ) > 1 {
+				k = e.teeHole(k, e.argHole(ks, g, slices.Index(fn.Type().RecvParams(), param)))
+			}
+		}
+		return k
 	}
 
 	// Call to previously tagged function.
+	if program != nil {
+		if g := program.groups[fn.Sym()]; g != nil {
+			return e.argHole(ks, g, slices.Index(fn.Type().RecvParams(), param))
+		}
+	}
+	return e.leaksHole(ks, parseLeaks(param.Note))
+}
 
+// leaksHole returns a hole for an argument to a function that lets it flow
+// as described by esc.
+func (e *escape) leaksHole(ks []hole, esc leaks) hole {
 	var tagKs []hole
-	esc := parseLeaks(param.Note)
 
 	if x := esc.Heap(); x >= 0 {
 		tagKs = append(tagKs, e.heapHole().shift(x))

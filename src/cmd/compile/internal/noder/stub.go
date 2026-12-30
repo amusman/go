@@ -60,6 +60,10 @@ type Stub struct {
 	// decls and bodies have the objects and the functions whose bodies
 	// the package's export data would hold.
 	decls, bodies map[*types.Sym]bool
+
+	// For SetLocal, set by Finish.
+	views, shared   []view
+	wrappers, dicts []symState
 }
 
 // writeStub writes the local package's stub for use by a merged compile.

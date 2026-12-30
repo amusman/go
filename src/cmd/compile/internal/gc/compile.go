@@ -15,6 +15,7 @@ import (
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/liveness"
+	"cmd/compile/internal/loopvar"
 	"cmd/compile/internal/objw"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssacompile"
@@ -32,6 +33,8 @@ import (
 type pkgCompile struct {
 	symABIs *ssagen.SymABIs
 	profile *pgoir.Profile
+
+	transformed []loopvar.VarAndLoop
 
 	nextFunc, nextExtern int        // progress in typecheck.Target
 	queue                []*ir.Func // functions waiting to be compiled

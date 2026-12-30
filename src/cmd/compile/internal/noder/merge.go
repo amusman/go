@@ -130,13 +130,93 @@ func (s *Stub) NoteExports() {
 	s.decls, s.bodies = exported()
 }
 
+// A view has the two states of a declaration: what the package that has it
+// sees, and what importers see.
+type view struct {
+	name            *ir.Name
+	local, imported nameState
+}
+
+type nameState struct {
+	fn   *ir.Func
+	defn ir.Node
+}
+
+func (s nameState) set(n *ir.Name) { n.Func, n.Defn = s.fn, s.defn }
+
+// symState is the state of a symbol that several packages define.
+type symState struct {
+	sym          *types.Sym
+	def          types.Object
+	siggen, uniq bool
+}
+
+// SetLocal makes the package of s the local package again after Finish, or an
+// imported one. It is for phases that come after Finish.
+func (s *Stub) SetLocal(local bool) {
+	for _, v := range s.views {
+		if local {
+			v.local.set(v.name)
+		} else {
+			v.imported.set(v.name)
+		}
+	}
+	for _, x := range s.wrappers {
+		if local {
+			x.sym.SetSiggen(x.siggen)
+			x.sym.SetUniq(x.uniq)
+			x.sym.Def = x.def
+		} else {
+			x.sym.SetSiggen(false)
+			x.sym.SetUniq(false)
+			x.sym.Def = nil
+		}
+	}
+	for _, x := range s.dicts {
+		if local {
+			x.sym.Def = x.def
+		} else {
+			x.sym.Def = nil
+		}
+	}
+}
+
+// FindShared finds the declarations that more than one of the packages has.
+func FindShared(stubs []*Stub) {
+	n := make(map[*ir.Name]int)
+	for _, s := range stubs {
+		for _, v := range s.views {
+			n[v.name]++
+		}
+	}
+	for _, s := range stubs {
+		for _, v := range s.views {
+			if n[v.name] > 1 {
+				s.shared = append(s.shared, v)
+			}
+		}
+	}
+}
+
+// SetLocalShared is like SetLocal(true), but only for the declarations found
+// by FindShared.
+func (s *Stub) SetLocalShared() {
+	for _, v := range s.shared {
+		v.local.set(v.name)
+	}
+}
+
+// Release drops what SetLocal needs.
+func (s *Stub) Release() { s.views, s.shared, s.wrappers, s.dicts = nil, nil, nil, nil }
+
 // makeImported lets importers of the package see fn as an imported function.
-func makeImported(fn *ir.Func) {
+func (s *Stub) makeImported(fn *ir.Func) {
 	if fn.Nname.Func != fn {
 		return // already done
 	}
-	fn.Nname.Func = fn.Imported()
-	fn.Nname.Defn = nil
+	x := view{name: fn.Nname, local: nameState{fn, fn.Nname.Defn}, imported: nameState{fn.Imported(), nil}}
+	x.imported.set(fn.Nname)
+	s.views = append(s.views, x)
 	fn.Nname.Opt = nil
 }
 
@@ -148,17 +228,18 @@ func (s *Stub) Finish() {
 			continue
 		}
 		importBodyReader[fn.Sym()] = pri
-		makeImported(fn)
+		s.makeImported(fn)
 	}
 	clear(bodyReader)
 	for _, fn := range typecheck.Target.Funcs {
 		if fn.OClosure == nil {
-			makeImported(fn)
+			s.makeImported(fn)
 		}
 	}
 
 	for _, n := range typecheck.Target.Externs {
-		if n.Op() == ir.ONAME {
+		if n.Op() == ir.ONAME && n.Defn != nil {
+			s.views = append(s.views, view{name: n, local: nameState{n.Func, n.Defn}, imported: nameState{n.Func, nil}})
 			n.Defn = nil
 		}
 	}
@@ -170,7 +251,9 @@ func (s *Stub) Finish() {
 	expandedInlines = nil
 
 	// Each package that needs a wrapper defines it, as dupok.
+	s.wrappers = nil
 	for _, sym := range wrapperSyms {
+		s.wrappers = append(s.wrappers, symState{sym, sym.Def, sym.Siggen(), sym.Uniq()})
 		sym.SetSiggen(false)
 		sym.SetUniq(false)
 		sym.Def = nil
@@ -180,6 +263,7 @@ func (s *Stub) Finish() {
 	// The same goes for dictionaries. The backend evaluates loads from a
 	// dictionary if the package defines it.
 	for _, sym := range dictSyms {
+		s.dicts = append(s.dicts, symState{sym: sym, def: sym.Def})
 		sym.Def = nil
 	}
 	dictSyms = nil

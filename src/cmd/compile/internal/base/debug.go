@@ -48,6 +48,7 @@ type DebugFlags struct {
 	GCCheck               int    `help:"check heap/gc use by compiler" concurrent:"ok"`
 	GCProg                int    `help:"print dump of GC programs"`
 	GCStart               int    `help:"specify \"starting\" compiler's heap size in MiB" concurrent:"ok"`
+	IPOEscape             int    `help:"in a merged compile, use what all methods that an interface call can reach do with its arguments" concurrent:"ok"`
 	IPOFew                int    `help:"inline functions with few call sites in a merged compile if that duplicates at most this cost" concurrent:"ok"`
 	IPOGeneric            int    `help:"include generic functions in iposingle and ipofew" concurrent:"ok"`
 	IPOLoops              int    `help:"include functions with loops in iposingle and ipofew (0 none, 1 all, 2 only in iposingle)" concurrent:"ok"`

@@ -103,6 +103,12 @@ type batch struct {
 	mutatorLoc location
 	calleeLoc  location
 	blankLoc   location
+
+	walkgen uint32 // of the last walk
+
+	// Only for Program.
+	members map[*ir.Func]bool
+	changed bool // flows were added after the last walk
 }
 
 // A closure holds a closure expression and its spill hole (i.e.,
@@ -143,6 +149,13 @@ func Funcs(all []*ir.Func) {
 // functions.
 func Batch(fns []*ir.Func, reassignOracles map[*ir.Func]*ir.ReassignOracle) {
 	var b batch
+	b.build(fns, reassignOracles)
+	b.walkAll()
+	b.finish(fns)
+}
+
+// build constructs the data-flow graph of fns.
+func (b *batch) build(fns []*ir.Func, reassignOracles map[*ir.Func]*ir.ReassignOracle) {
 	b.heapLoc.attrs = attrEscapes | attrPersists | attrMutates | attrCalls
 	b.mutatorLoc.attrs = attrMutates
 	b.calleeLoc.attrs = attrCalls
@@ -182,9 +195,6 @@ func Batch(fns []*ir.Func, reassignOracles map[*ir.Func]*ir.ReassignOracle) {
 			b.flow(b.heapHole().addr(loc.n, why), loc)
 		}
 	}
-
-	b.walkAll()
-	b.finish(fns)
 }
 
 func (b *batch) with(fn *ir.Func) *escape {
@@ -547,6 +557,10 @@ func (b *batch) finish(fns []*ir.Func) {
 // should be incorporated directly into the flow graph instead of
 // relying on its escape analysis tagging.
 func (b *batch) inMutualBatch(fn *ir.Name) bool {
+	if b.members != nil {
+		defn, ok := fn.Defn.(*ir.Func)
+		return ok && b.members[defn]
+	}
 	if fn.Defn != nil && fn.Defn.Esc() < escFuncTagged {
 		if fn.Defn.Esc() == escFuncUnknown {
 			base.FatalfAt(fn.Pos(), "graph inconsistency: %v", fn)

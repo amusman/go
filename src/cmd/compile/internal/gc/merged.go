@@ -7,11 +7,12 @@ package gc
 import (
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/dwarfgen"
-	"cmd/compile/internal/inline"
+	"cmd/compile/internal/escape"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/noder"
 	"cmd/compile/internal/ssagen"
@@ -34,8 +35,11 @@ var mergedSymIdx = make(obj.SymIdxTable)
 // frontend works on other packages.
 type pendingPkg struct {
 	compile *pkgCompile
-	nodes   int         // size of the functions
-	stub    *noder.Stub // to call Finish on after the package is written, or nil
+	nodes   int // size of the functions
+	stub    *noder.Stub
+
+	finished bool // stub.Finish was called
+	imported bool // the declarations look like imported ones for good
 
 	// What the frontend needs to go on with the package.
 	ctxt  *obj.Link
@@ -89,7 +93,7 @@ func compileMerged() {
 	}
 	noder.Prepare(stubs)
 
-	var pending []*pendingPkg
+	var pkgs, pending []*pendingPkg
 	pendingNodes := 0
 	finishOldest := func() {
 		p := pending[0]
@@ -105,7 +109,6 @@ func compileMerged() {
 	flags := currentFlags()
 	for _, j := range jobs {
 		s := j.stub
-		mergedStub = s
 
 		f := flags
 		f.Std = s.Std
@@ -129,37 +132,20 @@ func compileMerged() {
 		f.EmbedPatterns = s.EmbedPatterns
 		f.EmbedFiles = s.EmbedFiles
 
-		// The code generator reads some flags too.
-		if f.codegenFlags != currentFlags().codegenFlags {
-			for len(pending) > 0 {
-				finishOldest()
-			}
-		}
-		f.set()
+		pkgs = append(pkgs, &pendingPkg{stub: s, flags: f})
+	}
 
-		resetForPackage(s.PkgPath)
-		types.ParseLangFlag()
-
-		symABIs := ssagen.NewSymABIs()
-		if s.SymABIs != "" {
-			symABIs.ParseSymABIs(s.PkgPath+" symabis", s.SymABIs)
-		}
-		s.Load()
-
-		c := &pkgCompile{symABIs: symABIs}
+	// add starts generating code for p.
+	add := func(p *pendingPkg) {
+		p.compile.frontend2()
 		if overlap {
-			c.beforeBatch = s.Finish
+			p.compile.beforeBatch = p.setImported
 		}
-		c.frontend()
-		if !c.advance() && overlap {
-			s.Finish()
+		if !p.compile.advance() && overlap {
+			p.setImported()
 		}
 		base.ExitIfErrors()
-
-		p := &pendingPkg{compile: c, ctxt: base.Ctxt, vars: base.SavePkgVars(), flags: f}
-		if !overlap {
-			p.stub = s
-		}
+		p.vars = base.SavePkgVars()
 		for _, fn := range typecheck.Target.Funcs {
 			p.nodes += int(fn.NumPreWalkNodes)
 		}
@@ -169,9 +155,115 @@ func compileMerged() {
 			finishOldest()
 		}
 	}
+	// The code generator reads some flags too.
+	drainFor := func(p *pendingPkg) {
+		if p.flags.codegenFlags != currentFlags().codegenFlags {
+			for len(pending) > 0 {
+				finishOldest()
+			}
+		}
+	}
+
+	if base.Flag.FileTable != "" || base.Debug.IPOEscape == 0 {
+		for _, p := range pkgs {
+			drainFor(p)
+			p.load()
+			p.compile.escapes()
+			add(p)
+		}
+	} else {
+		for _, p := range pkgs {
+			p.load()
+			base.ExitIfErrors()
+			p.stub.Finish()
+			p.finished = true
+			p.vars = base.SavePkgVars()
+		}
+		escapeProgram(pkgs)
+		for _, p := range pkgs {
+			drainFor(p)
+			p.enter()
+			p.stub.SetLocal(true)
+			add(p)
+		}
+	}
 	for len(pending) > 0 {
 		finishOldest()
 	}
+}
+
+// load reads the package and runs the frontend up to escape analysis.
+func (p *pendingPkg) load() {
+	s := p.stub
+	mergedStub = s
+	p.flags.set()
+	resetForPackage(s.PkgPath)
+	p.ctxt = base.Ctxt
+	types.ParseLangFlag()
+
+	symABIs := ssagen.NewSymABIs()
+	if s.SymABIs != "" {
+		symABIs.ParseSymABIs(s.PkgPath+" symabis", s.SymABIs)
+	}
+	s.Load()
+
+	p.compile = &pkgCompile{symABIs: symABIs}
+	p.compile.frontend()
+}
+
+// enter makes p the package that the frontend is working on.
+func (p *pendingPkg) enter() {
+	base.Ctxt = p.ctxt
+	base.Flag.LowerP = &p.ctxt.Pkgpath
+	p.vars.Restore()
+	p.flags.set()
+}
+
+// setImported lets the declarations of p look like those of an imported
+// package.
+func (p *pendingPkg) setImported() {
+	if !p.finished {
+		p.stub.Finish()
+		p.finished = true
+	} else {
+		p.stub.SetLocal(false)
+	}
+	p.imported = true
+}
+
+// escapeProgram does the escape analysis of all packages together.
+func escapeProgram(pkgs []*pendingPkg) {
+	var cur *pendingPkg
+	prog := escape.NewProgram(func(i int) {
+		if cur != nil {
+			cur.vars = base.SavePkgVars()
+		}
+		cur = pkgs[i]
+		cur.enter()
+		cur.stub.SetLocalShared()
+	})
+	for _, p := range pkgs {
+		p.stub.SetLocal(true)
+	}
+	noder.FindShared(noderStubs(pkgs))
+	for _, p := range pkgs {
+		p.enter()
+		prog.AddPackage(typecheck.Target.Funcs, typecheck.Target.MethodTypes)
+		p.vars = base.SavePkgVars()
+	}
+	prog.Run()
+	cur.vars = base.SavePkgVars()
+	for _, p := range pkgs {
+		p.stub.SetLocal(false)
+	}
+}
+
+func noderStubs(pkgs []*pendingPkg) []*noder.Stub {
+	stubs := make([]*noder.Stub, len(pkgs))
+	for i, p := range pkgs {
+		stubs[i] = p.stub
+	}
+	return stubs
 }
 
 // finish waits until the functions of p are compiled and writes its object
@@ -180,18 +272,16 @@ func (p *pendingPkg) finish() {
 	c := p.compile
 	c.wait()
 
-	base.Ctxt = p.ctxt
-	base.Flag.LowerP = &p.ctxt.Pkgpath
-	p.vars.Restore()
-	p.flags.set()
+	p.enter()
 	for c.advance() {
 		c.wait()
 	}
 	c.write()
 	base.ExitIfErrors()
-	if p.stub != nil {
-		p.stub.Finish()
+	if !p.imported {
+		p.setImported()
 	}
+	p.stub.Release()
 
 	// Other packages can still refer to the functions, for example from an
 	// ir.Name in an inlined body. Release what they hold.
@@ -199,6 +289,8 @@ func (p *pendingPkg) finish() {
 		*fn = ir.Func{}
 	}
 	*typecheck.Target = ir.Package{}
+	*p = pendingPkg{}
+	releaseWritten()
 	written = append(written, base.Ctxt)
 }
 
@@ -264,9 +356,19 @@ func (f *pkgFlags) set() {
 	base.Debug.Libfuzzer = f.Libfuzzer
 }
 
-// written has the contexts of the packages that were written. The last one is
-// needed to make the next one.
+// written has the contexts of the packages that were written. The last one can
+// still be base.Ctxt, which is needed to make the next one.
 var written []*obj.Link
+
+// releaseWritten releases what the contexts in written hold.
+func releaseWritten() {
+	for _, c := range written {
+		if c != base.Ctxt {
+			*c = obj.Link{}
+		}
+	}
+	written = slices.DeleteFunc(written, func(c *obj.Link) bool { return c != base.Ctxt })
+}
 
 // resetForPackage resets the state that belongs to one package.
 func resetForPackage(path string) {
@@ -307,10 +409,7 @@ func resetForPackage(path string) {
 	base.Flag.LowerP = &ctxt.Pkgpath
 	ssagen.Arch.LinkArch.Init(ctxt)
 
-	for _, c := range written {
-		*c = obj.Link{}
-	}
-	written = nil
+	releaseWritten()
 
 	base.ResetPkgVars()
 	for _, pkg := range types.PkgMap() {
@@ -321,7 +420,6 @@ func resetForPackage(path string) {
 
 	recordFlags()
 
-	inline.ResetForPackage()
 }
 
 // readLines returns the lines of a file.
