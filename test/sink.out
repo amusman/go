@@ -1,0 +1,5 @@
+0
+1001
+1001 5 1002 1002
+1001100110031003 runtime error: invalid memory address or nil pointer dereference
+want 3 got 1001

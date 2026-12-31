@@ -24,6 +24,7 @@ import (
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/rewriteresults"
 	"cmd/compile/internal/rttype"
+	"cmd/compile/internal/sink"
 	"cmd/compile/internal/slice"
 	"cmd/compile/internal/ssacompile"
 	"cmd/compile/internal/ssagen"
@@ -357,6 +358,7 @@ func (c *pkgCompile) frontend() {
 	preassignSymIdxs(symABIs)
 
 	deadlocals.Funcs(typecheck.Target.Funcs)
+	sink.Funcs(typecheck.Target.Funcs)
 
 	c.transformed = transformed
 	c.profile = profile

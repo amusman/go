@@ -200,6 +200,7 @@ func ParseFlags() {
 	Debug.FreeAppend = 1
 	Debug.PGOInline = 1
 	Debug.PGODevirtualize = 2
+	Debug.Sink = -1                  // so we can tell whether it is set explicitly
 	Debug.SyncFrames = -1            // disable sync markers by default
 	Debug.VariableMakeThreshold = 32 // 32 byte default for stack allocated make results (must be 0 or a runtime size class <= 128, or <= 512 on 64-bit)
 	Debug.ZeroCopy = 1
@@ -400,6 +401,14 @@ func ParseFlags() {
 
 	if Debug.Checkptr == -1 { // if not set explicitly
 		Debug.Checkptr = 0
+	}
+	if Debug.Sink == -1 {
+		// Only for -ipo=on: -filetable means that the objects must be the same
+		// as those of separate compiles.
+		Debug.Sink = 0
+		if Flag.IPOMerge != "" && Flag.FileTable == "" {
+			Debug.Sink = 1
+		}
 	}
 
 	// set via a -d flag
