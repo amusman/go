@@ -71,6 +71,7 @@ type DebugFlags struct {
 	MergeLocalsDumpFunc   string `help:"dump specified func in merge locals"`
 	MergeLocalsHash       string `help:"hash value for debugging stack slot merging of local variables" concurrent:"ok"`
 	MergeLocalsTrace      int    `help:"trace debug output for locals merging"`
+	IPOEscapeFuncs        int    `help:"in a merged compile, resolve calls of function values in the escape analysis; 2 = print why some can't be" concurrent:"ok"`
 	MergeLocalsHTrace     int    `help:"hash-selected trace debug output for locals merging"`
 	Nil                   int    `help:"print information about nil checks"`
 	NoDeadLocals          int    `help:"disable deadlocals pass" concurrent:"ok"`

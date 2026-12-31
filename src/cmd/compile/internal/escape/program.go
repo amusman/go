@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"fmt"
 	"slices"
 )
 
@@ -40,6 +41,13 @@ type Program struct {
 	ifaces    map[string]*node
 	ifaceOf   map[*types.Field]map[*types.Type]*node
 
+	closures   map[*ir.Func]*node      // that are used as a value
+	funcs      map[string][]funcTarget // function values by signature
+	shapeFuncs map[string][]funcTarget // those with shapes, by shapeKey
+	allFuncs   map[string][]funcTarget // all, by shapeKey
+	funcValues map[string]*node        // for calls of them
+	reflected  *reflected
+
 	// For the strongly connected components.
 	visitgen int
 	stack    []*node
@@ -56,18 +64,32 @@ type node struct {
 	fn  *ir.Func // or nil
 	pkg int      // of fn
 
-	succ    []*node // copies of a function, or targets of an interface method
-	unknown bool    // an interface method with unknown targets
+	succ     []*node // copies of a function, or targets of an interface method
+	unknown  bool    // an interface method with unknown targets
+	analyzed bool    // the batch of a closure is built
+	closure  bool    // fn is a closure, and succ is the function around it
 
 	// What a group or an interface method does with its parameters.
 	leaks    []leaks // by index in RecvParams, union over succ
 	open     bool    // in the component that is analyzed
 	final    bool    // leaks doesn't change any more
-	users    []*node // the group of a function, or the interface methods of a group
+	users    []user  // the group of a function, or what calls a group
 	deferred []*deferredArg
 
 	index, low int
 	onStack    bool
+}
+
+// A user gets what a node does with its parameters.
+type user struct {
+	*node
+	shift int // the number of parameters that it doesn't have: a bound receiver
+}
+
+// A funcTarget is a function that a call of a function value can reach.
+type funcTarget struct {
+	*node
+	shift int
 }
 
 // A deferredArg is an argument of a call whose callee isn't final. The flows
@@ -82,7 +104,7 @@ type deferredArg struct {
 type openBatch struct {
 	*batch
 	fns   []*ir.Func
-	nodes []*node // of fns, except for closures
+	nodes []*node // of fns, except for closures that aren't used as a value
 	pkg   int
 	dirty bool
 }
@@ -138,7 +160,7 @@ func (p *Program) addFunc(fn *ir.Func, pkg int) *node {
 	if !fn.ABIWrapper() { // it has the symbol of the function that it calls
 		p.groups[fn.Sym()] = g
 	}
-	n := &node{fn: fn, pkg: pkg, users: []*node{g}}
+	n := &node{fn: fn, pkg: pkg, users: []user{{g, 0}}}
 	g.succ = append(g.succ, n)
 	p.nodeOf[fn] = n
 	return n
@@ -182,8 +204,7 @@ func (p *Program) key(m *types.Field) string {
 }
 
 // ifaceMethod returns the node of the method that an interface call calls.
-func (p *Program) ifaceMethod(call *ir.CallExpr) *node {
-	sel := call.Fun.(*ir.SelectorExpr)
+func (p *Program) ifaceMethod(sel *ir.SelectorExpr) *node {
 	t, m := sel.X.Type(), sel.Selection
 	if im, ok := p.ifaceOf[m][t]; ok {
 		return im
@@ -209,12 +230,12 @@ func (p *Program) ifaceMethod(call *ir.CallExpr) *node {
 			im.leaks = make([]leaks, 1+m.Type.NumParams())
 			for _, g := range im.succ {
 				if len(g.leaks) != len(im.leaks) {
-					base.FatalfAt(call.Pos(), "methods of %v don't match", call.Fun)
+					base.FatalfAt(sel.Pos(), "methods of %v don't match", sel)
 				}
 				for i, l := range g.leaks {
 					im.leaks[i].union(l)
 				}
-				g.users = append(g.users, im)
+				g.users = append(g.users, user{im, 0})
 			}
 			p.ifaces[id] = im
 		}
@@ -267,13 +288,16 @@ func (p *Program) Run() {
 		b.members = make(map[*ir.Func]bool)
 		for _, fn := range list {
 			b.members[fn] = true
-			if !fn.IsClosure() {
+			if n := p.closures[fn]; n != nil {
+				n.analyzed = true
+				b.nodes = append(b.nodes, n)
+			} else if !fn.IsClosure() {
 				n := p.nodeOf[fn]
 				if n == nil {
 					// Another package has this function and compiles
 					// it. This copy isn't compiled.
 					g := &node{leaks: make([]leaks, len(fn.Type().RecvParams()))}
-					n = &node{fn: fn, pkg: p.cur, users: []*node{g}}
+					n = &node{fn: fn, pkg: p.cur, users: []user{{g, 0}}}
 					p.nodeOf[fn] = n
 				}
 				b.pkg = n.pkg
@@ -286,6 +310,10 @@ func (p *Program) Run() {
 		p.enterPkg(old)
 		p.open = append(p.open, b)
 	})
+
+	if base.Debug.IPOEscapeFuncs != 0 {
+		p.findFuncValues()
+	}
 
 	for _, n := range p.nodes {
 		if n.index == 0 {
@@ -310,7 +338,7 @@ func (p *Program) visit(n *node) {
 	p.stack = append(p.stack, n)
 
 	succ := n.succ
-	if n.fn != nil {
+	if n.fn != nil && !n.closure {
 		p.enterPkg(n.pkg)
 		succ = p.callees(n.fn)
 	}
@@ -353,7 +381,7 @@ func (p *Program) callees(fn *ir.Func) []*node {
 			// The package doesn't compile this function, but it is analyzed
 			// like the others.
 			if fn, ok := name.Defn.(*ir.Func); ok && !fn.IsClosure() {
-				g = p.addFunc(fn, p.cur).users[0]
+				g = p.addFunc(fn, p.cur).users[0].node
 			}
 		}
 		add(g)
@@ -371,8 +399,10 @@ func (p *Program) callees(fn *ir.Func) []*node {
 			}
 		case ir.OCLOSURE:
 			ir.Visit(n.(*ir.ClosureExpr).Func, visit)
+		case ir.OCALLFUNC:
+			add(p.funcValue(n.(*ir.CallExpr).Fun))
 		case ir.OCALLINTER:
-			add(p.ifaceMethod(n.(*ir.CallExpr)))
+			add(p.ifaceMethod(n.(*ir.CallExpr).Fun.(*ir.SelectorExpr)))
 		}
 	}
 	ir.Visit(fn, visit)
@@ -386,7 +416,7 @@ func (p *Program) analyze(comp []*node) {
 		n.open = true
 	}
 	for _, n := range slices.Backward(comp) {
-		if n.fn != nil {
+		if n.fn != nil && !n.closure {
 			p.enterPkg(n.pkg)
 			p.visitFn(n.fn)
 		}
@@ -406,7 +436,7 @@ func (p *Program) analyze(comp []*node) {
 			// closure, and then IsClosure is false.
 			for _, n := range b.nodes {
 				for i, param := range n.fn.Type().RecvParams() {
-					n.users[0].add(i, b.currentLeaks(n.fn, 1+i, param))
+					n.users[0].node.add(i, b.currentLeaks(n.fn, 1+i, param))
 				}
 			}
 		}
@@ -421,10 +451,15 @@ func (p *Program) analyze(comp []*node) {
 		b.finish(b.fns)
 	}
 	for _, n := range comp {
+		if n.closure && !n.analyzed {
+			base.FatalfAt(n.fn.Pos(), "closure %v wasn't analyzed", n.fn)
+		}
+	}
+	for _, n := range comp {
 		n.open = false
 		n.final = true
 		n.deferred = nil
-		if n.fn != nil || len(n.succ) < 2 || n.succ[0].fn == nil {
+		if n.fn != nil || len(n.succ) < 2 || n.succ[0].fn == nil || n.succ[0].closure {
 			continue
 		}
 		// The tags of all copies get the union.
@@ -456,7 +491,9 @@ func (n *node) add(param int, x leaks) {
 		}
 	}
 	for _, u := range n.users {
-		u.add(param, n.leaks[param])
+		if param >= u.shift {
+			u.node.add(param-u.shift, n.leaks[param])
+		}
 	}
 }
 
@@ -512,6 +549,380 @@ func (l *leaks) union(x leaks) {
 	for i := range x {
 		if d := x.get(i); d >= 0 {
 			l.add(i, d)
+		}
+	}
+}
+
+// findFuncValues finds all functions that are used as a value.
+func (p *Program) findFuncValues() {
+	p.closures = make(map[*ir.Func]*node)
+	p.funcs = make(map[string][]funcTarget)
+	p.shapeFuncs = make(map[string][]funcTarget)
+	p.allFuncs = make(map[string][]funcTarget)
+	p.funcValues = make(map[string]*node)
+
+	type value struct {
+		n     *node
+		key   string
+		shift int
+	}
+	seen := make(map[value]bool)
+	unknown := &node{unknown: true}
+	p.reflected = &reflected{p: p, seen: make(map[*types.Type]bool), sigs: make(map[string]bool), shapes: make(map[string]bool)}
+	add := func(t *types.Type, n *node, shift int) {
+		if n == nil {
+			n = unknown
+		}
+		key := p.sigKey(t)
+		if v := (value{n, key, shift}); seen[v] {
+			return
+		} else {
+			seen[v] = true
+		}
+		target := funcTarget{n, shift}
+		sk := p.shapeKey(t)
+		if t.HasShape() {
+			p.shapeFuncs[sk] = append(p.shapeFuncs[sk], target)
+		} else {
+			p.funcs[key] = append(p.funcs[key], target)
+		}
+		p.allFuncs[sk] = append(p.allFuncs[sk], target)
+	}
+	group := func(name *ir.Name) *node {
+		if name == nil {
+			return nil
+		}
+		if g := p.groups[name.Sym()]; g != nil {
+			return g
+		}
+		if fn := name.Func; fn != nil && !fn.IsClosure() {
+			return p.addFunc(fn, p.cur).users[0].node
+		}
+		return nil
+	}
+
+	for _, n := range slices.Clone(p.nodes) {
+		p.enterPkg(n.pkg)
+		var do func(x ir.Node) bool
+		do = func(x ir.Node) bool {
+			p.reflected.node(x)
+			switch x.Op() {
+			case ir.OCALLFUNC:
+				call := x.(*ir.CallExpr)
+				switch call.Fun.Op() {
+				case ir.ONAME:
+					if call.Fun.(*ir.Name).Class == ir.PFUNC {
+						p.reflected.call(call.Fun.(*ir.Name))
+						for _, arg := range call.Init() {
+							do(arg)
+						}
+						for _, arg := range call.Args {
+							do(arg)
+						}
+						return false
+					}
+				case ir.OMETHEXPR:
+					p.reflected.node(call.Fun)
+					for _, arg := range call.Init() {
+						do(arg)
+					}
+					for _, arg := range call.Args {
+						do(arg)
+					}
+					return false
+				}
+			case ir.ONAME:
+				if x := x.(*ir.Name); x.Class == ir.PFUNC {
+					add(x.Type(), group(x), 0)
+				}
+			case ir.OMETHEXPR:
+				x := x.(*ir.SelectorExpr)
+				if x.X.Type().IsInterface() {
+					add(x.Type(), p.ifaceMethod(x), 0)
+				} else {
+					add(x.Type(), group(ir.MethodExprName(x)), 0)
+				}
+			case ir.OMETHVALUE:
+				x := x.(*ir.SelectorExpr)
+				if x.X.Type().IsInterface() {
+					add(x.Type(), p.ifaceMethod(x), 1)
+				} else {
+					add(x.Type(), group(ir.MethodExprName(x)), 1)
+				}
+			case ir.OCLOSURE:
+				fn := x.(*ir.ClosureExpr).Func
+				if !fn.IsClosure() {
+					// Without captured variables it is like other functions.
+					add(fn.Type(), group(fn.Nname), 0)
+				} else if p.closures[fn] == nil {
+					g := &node{leaks: make([]leaks, len(fn.Type().RecvParams()))}
+					c := &node{fn: fn, pkg: n.pkg, closure: true, succ: []*node{n}, users: []user{{g, 0}}}
+					g.succ = []*node{c}
+					p.closures[fn] = c
+					add(fn.Type(), g, 0)
+					for _, b := range fn.Body {
+						do(b)
+					}
+				}
+			}
+			ir.DoChildren(x, do)
+			return false
+		}
+		for _, b := range n.fn.Body {
+			do(b)
+		}
+	}
+}
+
+func (p *Program) sigKey(t *types.Type) string {
+	return typecheck.NewMethodType(t, nil).LinkString()
+}
+
+// shapeKey returns a string that is the same for two signatures if one can be
+// the other one with shapes in place of types.
+func (p *Program) shapeKey(t *types.Type) string {
+	var b []byte
+	for i, list := range [][]*types.Field{t.Params(), t.Results()} {
+		b = append(b, "()"[i])
+		for _, f := range list {
+			types.CalcSize(f.Type)
+			b = fmt.Appendf(b, "%d/%d ", f.Type.Kind(), f.Type.Size())
+		}
+	}
+	return string(b)
+}
+
+// funcValue returns the node for a call of a function value, or nil.
+func (p *Program) funcValue(fun ir.Node) *node {
+	if p.funcValues == nil {
+		return nil
+	}
+	switch fun.Op() {
+	case ir.OMETHEXPR:
+		return nil
+	case ir.ONAME:
+		if fun.(*ir.Name).Class == ir.PFUNC {
+			return nil
+		}
+	}
+	t := fun.Type()
+	ptrs := false
+	for _, f := range t.Params() {
+		ptrs = ptrs || f.Type.HasPointers()
+	}
+	if !ptrs {
+		return nil
+	}
+
+	var key string
+	var lists [2][]funcTarget
+	if t.HasShape() {
+		key = p.shapeKey(t)
+		lists[0] = p.allFuncs[key]
+	} else {
+		key = p.sigKey(t)
+		lists[0], lists[1] = p.funcs[key], p.shapeFuncs[p.shapeKey(t)]
+	}
+	if n := p.funcValues[key]; n != nil {
+		return n
+	}
+	n := &node{leaks: make([]leaks, t.NumParams())}
+	for _, l := range lists {
+		for _, x := range l {
+			if x.unknown || len(x.leaks) != len(n.leaks)+x.shift {
+				n.unknown = true
+				break
+			}
+			n.succ = append(n.succ, x.node)
+			for i := range n.leaks {
+				n.leaks[i].union(x.leaks[i+x.shift])
+			}
+			x.users = append(x.users, user{n, x.shift})
+		}
+	}
+	why := p.reflected.why(t)
+	if n.unknown {
+		why = "a function without a body"
+	} else if len(n.succ) == 0 {
+		why = "no function"
+	}
+	n.unknown = why != ""
+	if base.Debug.IPOEscapeFuncs > 1 {
+		fmt.Printf("%v: %v: %d functions %s\n", base.FmtPos(fun.Pos()), t, len(n.succ), why)
+	}
+	if n.unknown {
+		n.succ = nil
+	}
+	p.funcValues[key] = n
+	return n
+}
+
+// reflected finds the function types whose values can come from package
+// reflect, which can make functions that aren't in the program:
+// reflect.MakeFunc, and methods with a receiver. Their arguments escape.
+//
+// Such a function gets into the program with a type assertion, or by storing
+// it into something that reflect can reach from a value in an interface.
+type reflected struct {
+	p      *Program
+	seen   map[*types.Type]bool
+	used   bool            // the program uses these functions of reflect
+	sigs   map[string]bool // by sigKey
+	shapes map[string]bool // by shapeKey, for types with shapes
+	unsafe map[string]bool // by shapeKey, even if !used
+}
+
+// why returns why a function of type t can be unknown, or "".
+func (r *reflected) why(t *types.Type) string {
+	sk := r.p.shapeKey(t)
+	if r.unsafe[sk] {
+		return "cast"
+	}
+	if r.used {
+		if r.shapes[sk] {
+			return "reflect, shape"
+		}
+		if r.sigs[r.p.sigKey(t)] || t.HasShape() && r.sigs["shape "+sk] {
+			return "reflect"
+		}
+	}
+	return ""
+}
+
+func (r *reflected) add(t *types.Type) {
+	sk := r.p.shapeKey(t)
+	if t.HasShape() {
+		r.shapes[sk] = true
+	} else {
+		r.sigs[r.p.sigKey(t)] = true
+	}
+	r.sigs["shape "+sk] = true
+}
+
+// call notes a call of fn.
+func (r *reflected) call(fn *ir.Name) {
+	if r.used || fn.Sym().Pkg.Path != "reflect" || base.Ctxt.Pkgpath == "reflect" {
+		return
+	}
+	switch fn.Sym().Name {
+	case "MakeFunc", "Value.Method", "Value.MethodByName", "Value.Methods":
+		r.used = true
+	}
+}
+
+func (r *reflected) node(n ir.Node) {
+	switch n.Op() {
+	case ir.OCONVIFACE:
+		if t := n.(*ir.ConvExpr).X.Type(); !t.IsInterface() {
+			r.reach(t)
+		}
+	case ir.OCALLINTER:
+		// reflect.Type.Method
+		sel := n.(*ir.CallExpr).Fun.(*ir.SelectorExpr)
+		if s := sel.X.Type().Sym(); s != nil && s.Pkg.Path == "reflect" && s.Name == "Type" && base.Ctxt.Pkgpath != "reflect" {
+			if m := sel.Sel.Name; m == "Method" || m == "MethodByName" || m == "Methods" {
+				r.used = true
+			}
+		}
+	case ir.OMETHVALUE, ir.OMETHEXPR:
+		if t := n.(*ir.SelectorExpr).X.Type(); t.IsInterface() {
+			r.used = r.used || t.Sym() != nil && t.Sym().Pkg.Path == "reflect"
+		} else if name := ir.MethodExprName(n); name != nil {
+			r.call(name)
+		}
+	case ir.ONAME:
+		if n := n.(*ir.Name); n.Class == ir.PFUNC {
+			r.call(n)
+		}
+	case ir.ODOTTYPE, ir.ODOTTYPE2:
+		r.direct(n.Type())
+	case ir.ODYNAMICDOTTYPE, ir.ODYNAMICDOTTYPE2:
+		r.direct(n.Type())
+	case ir.OSWITCH:
+		if n := n.(*ir.SwitchStmt); n.Tag != nil && n.Tag.Op() == ir.OTYPESW {
+			for _, c := range n.Cases {
+				for _, x := range c.List {
+					if t := x.Type(); t != nil {
+						r.direct(t)
+					}
+				}
+			}
+		}
+	case ir.OCONVNOP:
+		// Casts can change the type of a function.
+		n := n.(*ir.ConvExpr)
+		if n.X.Type() != nil && n.X.Type().IsUnsafePtr() && n.Type().IsPtr() {
+			r.cast(n.Type().Elem())
+		}
+		if n.Type().Kind() == types.TFUNC && n.X.Type() != nil && n.X.Type().Kind() != types.TFUNC && n.X.Op() != ir.ONIL {
+			// A method in a dictionary, see reader.methodExpr in noder.
+			r.setUnknown(n.Type())
+		}
+	}
+}
+
+func (r *reflected) direct(t *types.Type) {
+	if t.Kind() == types.TFUNC {
+		r.add(t)
+	}
+	r.reach(t)
+}
+
+// cast notes a cast from an unsafe.Pointer to a pointer to t.
+func (r *reflected) cast(t *types.Type) {
+	for t.IsPtr() {
+		t = t.Elem()
+	}
+	// The standard library doesn't change the type of functions that have
+	// parameters.
+	if t.Kind() == types.TFUNC && !base.Flag.Std {
+		r.setUnknown(t)
+	}
+}
+
+func (r *reflected) setUnknown(t *types.Type) {
+	if r.unsafe == nil {
+		r.unsafe = make(map[string]bool)
+	}
+	r.unsafe[r.p.shapeKey(t)] = true
+}
+
+// reach adds the function types that reflect can reach from a value of type t.
+func (r *reflected) reach(t *types.Type) {
+	if t == nil || r.seen[t] {
+		return
+	}
+	r.seen[t] = true
+	list := func(l []*types.Field) {
+		for _, f := range l {
+			r.reach(f.Type)
+		}
+	}
+	if t.Sym() != nil && !t.IsInterface() && !t.HasShape() {
+		typecheck.CalcMethods(t)
+		for _, m := range t.AllMethods() {
+			if types.IsExported(m.Sym.Name) {
+				list(m.Type.Params())
+				list(m.Type.Results())
+			}
+		}
+	}
+	switch t.Kind() {
+	case types.TFUNC:
+		r.add(t)
+		list(t.Params())
+		list(t.Results())
+	case types.TPTR, types.TARRAY, types.TSLICE, types.TCHAN:
+		r.reach(t.Elem())
+	case types.TMAP:
+		r.reach(t.Key())
+		r.reach(t.Elem())
+	case types.TSTRUCT:
+		for _, f := range t.Fields() {
+			// Not unexported fields: reflect can't set them.
+			if f.Embedded != 0 || f.Sym == nil || types.IsExported(f.Sym.Name) {
+				r.reach(f.Type)
+			}
 		}
 	}
 }

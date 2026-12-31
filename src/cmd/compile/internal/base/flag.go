@@ -189,6 +189,7 @@ func ParseFlags() {
 	Debug.InlFuncsWithClosures = 1
 	Debug.InlStaticInit = 1
 	Debug.IPOEscape = 1
+	Debug.IPOEscapeFuncs = 1
 	Debug.IPOFew = 320
 	Debug.IPOGeneric = 1
 	Debug.IPOLoops = 2

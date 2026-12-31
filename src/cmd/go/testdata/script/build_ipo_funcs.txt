@@ -1,0 +1,294 @@
+# With go build -ipo, an argument of a call of a function value stays on the
+# stack if no function that the call can reach lets it escape.
+
+[short] skip
+[!compiler:gc] skip
+
+env GO111MODULE=on
+
+# A function that keeps its argument prints BAD if the argument was on the stack.
+go build -ipo -o prog$GOEXE m
+exec ./prog$GOEXE
+! stdout BAD
+cmp stdout want
+
+go build -ipo -gcflags=all=-d=ipoescapefuncs=0 -o prog$GOEXE m
+exec ./prog$GOEXE
+! stdout BAD
+stdout '^A 1$'
+
+-- go.mod --
+module m
+
+go 1.26
+-- want --
+dict 7
+RN 0
+reflect 11
+A 0
+A 0
+4 20
+sort 0
+-- main.go --
+package main
+
+import (
+	"fmt"
+	"runtime"
+	"slices"
+	"sort"
+	"testing"
+)
+
+type T struct{ X, Y int }
+
+type A struct{ f func(*T) int }        // nothing leaks
+type B struct{ f func(*T, int8) }      // leaks through a closure
+type C struct{ f func(*T, int16) }     // named function leaks
+type D struct{ f func(*T, int32) }     // method value leaks
+type E struct{ f func(*T, int64) }     // interface method value leaks
+type F struct{ f func(*M, *T, uint8) } // method expression leaks
+type G struct{ f func(*T, uint16) *T } // result
+type H struct{ f func(uint32, *T) }    // package-level variable leaks
+
+var kept []*T
+
+type M struct{ last *T }
+
+func (m *M) keep(t *T, _ int32)  { m.last = t; kept = append(kept, t) }
+func (m *M) Keep2(t *T, _ int64) { kept = append(kept, t) }
+func (m *M) keep3(t *T, _ uint8) { kept = append(kept, t) }
+
+type K2 interface{ Keep2(*T, int64) }
+
+func keepNamed(t *T, _ int16) { kept = append(kept, t) }
+
+var table = map[string]func(uint32, *T){"a": func(_ uint32, t *T) {}, "b": keepTable}
+
+func keepTable(_ uint32, t *T) { kept = append(kept, t) }
+
+type Kept[P any] struct{ all []P }
+
+//go:noinline
+func each[P any](p P, f func(P, uint64)) { f(p, 1) }
+
+//go:noinline
+func (a A) call() int { return a.f(&T{X: 7}) }
+
+//go:noinline
+func (b B) call() { b.f(&T{X: 7}, 0) }
+
+//go:noinline
+func (b C) call() { b.f(&T{X: 7}, 0) }
+
+//go:noinline
+func (b D) call() { b.f(&T{X: 7}, 0) }
+
+//go:noinline
+func (b E) call() { b.f(&T{X: 7}, 0) }
+
+//go:noinline
+func (b F) call(m *M) { b.f(m, &T{X: 7}, 0) }
+
+//go:noinline
+func (b G) call() *T { return b.f(&T{X: 7}, 0) }
+
+//go:noinline
+func (b H) call() { b.f(0, &T{X: 7}) }
+
+//go:noinline
+func grow(n int) int {
+	var buf [256]byte
+	buf[n%256] = 1
+	if n == 0 {
+		return 0
+	}
+	return grow(n-1) + int(buf[(n+1)%256])
+}
+
+//go:noinline
+func rec(n int, f func(*T, *int)) {
+	if n > 0 {
+		var i int
+		f(&T{X: 7}, &i)
+	}
+}
+
+func main() {
+	s := 0
+	as := []A{{func(t *T) int { return t.X }}, {func(t *T) int { s += t.Y; return s }}}
+	for _, a := range as {
+		fmt.Println("A", testing.AllocsPerRun(100, func() { a.call() }))
+	}
+	var local *T
+	B{func(t *T, _ int8) { local = t }}.call()
+	C{keepNamed}.call()
+	m := &M{}
+	D{m.keep}.call()
+	E{K2(m).Keep2}.call()
+	F{(*M).keep3}.call(m)
+	r := G{func(t *T, _ uint16) *T { return t }}.call()
+	H{table["b"]}.call()
+	each(&T{X: 7}, func(p *T, _ uint64) { kept = append(kept, p) })
+	var f func(t *T, i *int)
+	f = func(t *T, i *int) {
+		if len(kept) < 20 {
+			kept = append(kept, t)
+			rec(1, f)
+		}
+	}
+	rec(1, f)
+	grow(100)
+	runtime.GC()
+	grow(100)
+	for i, p := range append(kept, local, r, m.last) {
+		if p.X != 7 {
+			fmt.Println("BAD", i, p.X)
+		}
+	}
+	type S struct{ a, b *int }
+	v := make([]S, 5)
+	for i := range v {
+		v[i].a = &i
+	}
+	sort.Slice(v, func(i, j int) bool { return *v[i].a > *v[j].a })
+	fmt.Println(*v[0].a, len(kept))
+	fmt.Println("sort", testing.AllocsPerRun(100, func() {
+		w := v
+		slices.SortFunc(w, func(x, y S) int { return *x.a - *y.a })
+	}))
+}
+-- reflect.go --
+package main
+
+import (
+	"fmt"
+	"reflect"
+	"runtime"
+	"testing"
+	"unsafe"
+)
+
+type RT struct{ F func(*T, [3]int8) } // set by reflect
+type RI func(*T, [4]int8)             // type assertion
+type RU struct{ F func(*T, [5]int8) } // cast
+type RM struct{ f func(*T, [6]int8) } // method through reflect
+type RN struct{ f func(*T, [7]int8) } // reflect can't reach it
+
+func (m *M) Refl(t *T, _ [6]int8) { kept = append(kept, t) }
+
+//go:noinline
+func (r *RT) call() { r.F(&T{X: 7}, [3]int8{}) }
+
+//go:noinline
+func (r RI) call() { r(&T{X: 7}, [4]int8{}) }
+
+//go:noinline
+func (r *RU) call() { r.F(&T{X: 7}, [5]int8{}) }
+
+//go:noinline
+func (r *RM) call() { r.f(&T{X: 7}, [6]int8{}) }
+
+//go:noinline
+func (r *RN) call() { r.f(&T{X: 7}, [7]int8{}) }
+
+func keepArgs(args []reflect.Value) []reflect.Value {
+	kept = append(kept, args[0].Interface().(*T))
+	return nil
+}
+
+func init() {
+	nop3, nop4, nop6 := func(*T, [3]int8) {}, func(*T, [4]int8) {}, func(*T, [6]int8) {}
+	rt := &RT{nop3}
+	v := reflect.ValueOf(rt).Elem().Field(0)
+	v.Set(reflect.MakeFunc(v.Type(), keepArgs))
+	rt.call()
+	RI(nop4).call()
+	reflect.MakeFunc(reflect.TypeFor[RI](), keepArgs).Interface().(RI).call()
+	keep5 := func(t *T, _ [5]uint8) { kept = append(kept, t) }
+	ru := &RU{func(*T, [5]int8) {}}
+	ru.call()
+	*(*func(*T, [5]uint8))(unsafe.Pointer(&ru.F)) = keep5
+	ru.call()
+	(&RM{nop6}).call()
+	(&RM{reflect.ValueOf(&M{}).MethodByName("Refl").Interface().(func(*T, [6]int8))}).call()
+	rn := &RN{func(*T, [7]int8) {}}
+	fmt.Println("RN", testing.AllocsPerRun(100, rn.call))
+	grow(100)
+	runtime.GC()
+	grow(100)
+	fmt.Println("reflect", len(kept))
+	for i, p := range kept {
+		if p.X != 7 {
+			fmt.Println("BAD", i, p.X)
+		}
+	}
+}
+-- generic.go --
+package main
+
+import (
+	"fmt"
+	"runtime"
+)
+
+type GM interface{ Keep(*T, [9]int8) }
+type GA struct{ a int }
+type GB struct{ a, b int }
+
+func (GA) Keep(t *T, _ [9]int8)  { kept = append(kept, t) }
+func (*GB) Keep(t *T, _ [9]int8) { kept = append(kept, t) }
+
+//go:noinline
+func viaDict[X GM](x X) { x.Keep(&T{X: 7}, [9]int8{}) }
+
+//go:noinline
+func viaDictPtr[X any, P interface {
+	*X
+	GM
+}](x *X) {
+	P(x).Keep(&T{X: 7}, [9]int8{})
+}
+
+//go:noinline
+func viaDictValue[X GM](x X) {
+	f := x.Keep
+	f(&T{X: 7}, [9]int8{})
+	g := X.Keep
+	g(x, &T{X: 7}, [9]int8{})
+}
+
+type GN struct{ f func(*T, [9]int8) }
+
+//go:noinline
+func (g *GN) call() { g.f(&T{X: 7}, [9]int8{}) }
+
+type GNA struct{ f func(GA, *T, [9]int8) }
+type GNB struct{ f func(*GB, *T, [9]int8) }
+
+//go:noinline
+func (g *GNA) call() { g.f(GA{}, &T{X: 7}, [9]int8{}) }
+
+//go:noinline
+func (g *GNB) call() { g.f(nil, &T{X: 7}, [9]int8{}) }
+
+func init() {
+	(&GNA{func(GA, *T, [9]int8) {}}).call()
+	(&GNB{func(*GB, *T, [9]int8) {}}).call()
+	k := len(kept)
+	viaDict(GA{1})
+	viaDict(&GB{1, 2})
+	viaDictPtr[GB](&GB{1, 2})
+	viaDictValue(GA{1})
+	viaDictValue(&GB{1, 2})
+	(&GN{func(*T, [9]int8) {}}).call()
+	grow(100)
+	runtime.GC()
+	grow(100)
+	fmt.Println("dict", len(kept)-k)
+	for i, p := range kept[k:] {
+		if p.X != 7 {
+			fmt.Println("BAD dict", i, p.X)
+		}
+	}
+}

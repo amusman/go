@@ -124,8 +124,12 @@ func (e *escape) call(ks []hole, call ir.Node) {
 			for _, arg := range args {
 				argument(k, arg)
 			}
+		} else if fv := e.funcValueNode(call, fns, recvArg); fv != nil {
+			for i, arg := range args {
+				argument(e.argHole(ks, fv, i), arg)
+			}
 		} else if program != nil && call.Op() == ir.OCALLINTER {
-			im := program.ifaceMethod(call)
+			im := program.ifaceMethod(call.Fun.(*ir.SelectorExpr))
 			argument(e.argHole(ks, im, 0), recvArg)
 			for i, arg := range args {
 				argument(e.argHole(ks, im, 1+i), arg)
@@ -497,4 +501,17 @@ func hasNonStringPointers(t *types.Type) bool {
 		return hasNonStringPointers(t.Elem())
 	}
 	return true
+}
+
+// funcValueNode returns the node for call if it calls a function value whose
+// possible targets are known.
+func (e *escape) funcValueNode(call *ir.CallExpr, fns []*ir.Name, recvArg ir.Node) *node {
+	if program == nil || call.Op() != ir.OCALLFUNC || len(fns) != 0 || recvArg != nil {
+		return nil
+	}
+	n := program.funcValue(call.Fun)
+	if n == nil || n.unknown {
+		return nil
+	}
+	return n
 }
